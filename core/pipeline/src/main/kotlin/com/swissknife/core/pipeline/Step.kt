@@ -9,7 +9,22 @@ enum class EngineKind { MEDIA3, FFMPEG, VISION, SPEECH }
 enum class Container { MP4, WEBM, MKV, MOV, GIF, M4A, MP3, WAV }
 
 enum class AspectRatio(val width: Int, val height: Int) {
-    PORTRAIT_9_16(9, 16), LANDSCAPE_16_9(16, 9), SQUARE_1_1(1, 1), PORTRAIT_4_5(4, 5)
+    PORTRAIT_9_16(9, 16), LANDSCAPE_16_9(16, 9), SQUARE_1_1(1, 1), PORTRAIT_4_5(4, 5);
+
+    val ratio: Double get() = width.toDouble() / height
+}
+
+/** How [Step.Reframe] handles a source whose aspect ratio differs from the target. */
+@Serializable
+enum class ReframeMode {
+    /** Fill the frame; cut off what doesn't fit (centre crop). */
+    @SerialName("crop") CROP,
+
+    /** Show the whole picture; pad with black bars. */
+    @SerialName("fit") FIT,
+
+    /** Show the whole picture over a blurred, zoomed-in copy of itself. */
+    @SerialName("fit_blur") FIT_BLUR,
 }
 
 /**
@@ -39,11 +54,16 @@ sealed interface Step {
     }
 
     /**
-     * Change aspect ratio by cropping. Centre crop for now; with [trackSubject] the window will
-     * follow the detected subject once :engine:vision tracking lands (roadmap 4).
+     * Change aspect ratio. [mode] decides between cropping and fitting with bars/blur. In CROP mode the
+     * window is centred for now; with [trackSubject] it will follow the detected subject once
+     * :engine:vision tracking lands (roadmap 4). FIT modes must be the last framing step of a pass.
      */
     @Serializable @SerialName("reframe")
-    data class Reframe(val aspect: AspectRatio, val trackSubject: Boolean = true) : Step {
+    data class Reframe(
+        val aspect: AspectRatio,
+        val trackSubject: Boolean = true,
+        val mode: ReframeMode = ReframeMode.CROP,
+    ) : Step {
         override val engine get() = EngineKind.MEDIA3 // tracking analysis is precomputed by :engine:vision
     }
 

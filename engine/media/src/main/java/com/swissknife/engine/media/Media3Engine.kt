@@ -4,8 +4,6 @@ import android.content.Context
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
-import android.media.MediaMetadataRetriever
-import android.net.Uri
 import android.util.Log
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
@@ -26,6 +24,7 @@ import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
 import com.swissknife.core.pipeline.Pass
+import com.swissknife.core.pipeline.ReframeMode
 import com.swissknife.core.pipeline.RenderSpec
 import com.swissknife.core.pipeline.RenderSpecResolver
 import com.swissknife.core.pipeline.SourceInfo
@@ -50,7 +49,7 @@ import kotlin.coroutines.resumeWithException
 class Media3Engine(private val context: Context) {
 
     suspend fun execute(pass: Pass, inputUri: String, output: File, onProgress: (Float) -> Unit = {}): File {
-        val source = probe(inputUri)
+        val source = MediaProbe.probe(context, inputUri)
         var spec = RenderSpecResolver.resolve(pass, source)
         export(spec, inputUri, output, onProgress)
         var stats = measure(output, spec)
@@ -117,26 +116,6 @@ class Media3Engine(private val context: Context) {
         TrackStats(video, audio, file.length())
     }
 
-    /** Reads size (in display orientation), duration and audio presence. */
-    private suspend fun probe(uri: String): SourceInfo = withContext(Dispatchers.IO) {
-        val r = MediaMetadataRetriever()
-        try {
-            r.setDataSource(context, Uri.parse(uri))
-            fun int(key: Int) = r.extractMetadata(key)?.toIntOrNull()
-            val w = int(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH) ?: error("Not a video (no width)")
-            val h = int(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT) ?: error("Not a video (no height)")
-            val rotated = (int(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) ?: 0) % 180 != 0
-            SourceInfo(
-                width = if (rotated) h else w,
-                height = if (rotated) w else h,
-                durationMs = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: error("Unknown duration"),
-                hasAudio = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes",
-            )
-        } finally {
-            r.release()
-        }
-    }
-
     private suspend fun export(spec: RenderSpec, inputUri: String, output: File, onProgress: (Float) -> Unit) =
         withContext(Dispatchers.Main) { // Transformer must be driven from a Looper thread
             output.delete()
@@ -169,10 +148,21 @@ class Media3Engine(private val context: Context) {
                         /* top = */ (1 - c.top * 2).toFloat(),
                     )
                 }
-                // Exact even output size; aspect already matches the crop, so stretch is distortion-free.
-                videoEffects += Presentation.createForWidthAndHeight(
-                    spec.outputWidth, spec.outputHeight, Presentation.LAYOUT_STRETCH_TO_FIT,
-                )
+                val pad = spec.padding
+                videoEffects += when (pad?.mode) {
+                    // Exact even output size; aspect already matches the crop, so stretch is distortion-free.
+                    null, ReframeMode.CROP -> Presentation.createForWidthAndHeight(
+                        spec.outputWidth, spec.outputHeight, Presentation.LAYOUT_STRETCH_TO_FIT,
+                    )
+                    // Scale the whole picture into the frame; Media3 fills the rest with black.
+                    ReframeMode.FIT -> Presentation.createForWidthAndHeight(
+                        spec.outputWidth, spec.outputHeight, Presentation.LAYOUT_SCALE_TO_FIT,
+                    )
+                    // Same chain, custom GL step: sharp fitted picture over a blurred zoomed copy.
+                    ReframeMode.FIT_BLUR -> BlurredBackdropEffect(
+                        spec.outputWidth, spec.outputHeight, pad.contentWidth, pad.contentHeight,
+                    )
+                }
             }
 
             val edited = EditedMediaItem.Builder(mediaItem)

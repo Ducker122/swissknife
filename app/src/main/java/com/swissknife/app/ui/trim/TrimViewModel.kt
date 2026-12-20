@@ -1,16 +1,20 @@
 package com.swissknife.app.ui.trim
 
 import android.content.Context
-import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.swissknife.app.jobs.JobExecutor
-import android.provider.OpenableColumns
 import com.swissknife.core.pipeline.ExportPreset
 import com.swissknife.core.pipeline.Job
 import com.swissknife.core.pipeline.MediaRef
+import com.swissknife.core.pipeline.ReframeMode
+import com.swissknife.core.pipeline.RenderSpecResolver
+import com.swissknife.core.pipeline.SizeQualityHint
+import com.swissknife.core.pipeline.SourceInfo
 import com.swissknife.core.pipeline.Step
+import com.swissknife.engine.media.MediaProbe
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -23,17 +27,28 @@ import javax.inject.Inject
 
 data class TrimUiState(
     val phase: Phase = Phase.LOADING,
-    val durationMs: Long = 0,
+    val source: SourceInfo? = null,
     val startMs: Long = 0,
     val endMs: Long = 0,
     val progress: Float = 0f,
     /** Null = keep the original format (plain trim). */
     val preset: ExportPreset? = null,
+    val reframeMode: ReframeMode = ReframeMode.CROP,
     val output: Uri? = null,
     val outputBytes: Long? = null,
     val error: String? = null,
 ) {
     enum class Phase { LOADING, READY, EXPORTING, DONE, ERROR }
+
+    val durationMs get() = source?.durationMs ?: 0
+
+    /** Show the Crop / Fit / Fit + blur choice only when the preset changes the aspect ratio. */
+    val showReframeChoice: Boolean
+        get() = source != null && preset?.needsReframe(source.width, source.height) == true
+
+    /** Warning when the preset's size cap will force a low bitrate for the selected range. */
+    val qualityHint: SizeQualityHint?
+        get() = preset?.maxSizeBytes?.let { RenderSpecResolver.sizeQualityHint(it, endMs - startMs, source?.hasAudio ?: true) }
 }
 
 @HiltViewModel
@@ -46,13 +61,19 @@ class TrimViewModel @Inject constructor(
     val state: StateFlow<TrimUiState> = _state
     private var input: MediaRef? = null
 
+    /**
+     * Called whenever the Trim screen opens for [ref]. The ViewModel is keyed by URI and outlives the
+     * screen, so re-opening the same clip after an export must start a fresh edit, not show "Saved".
+     */
     fun load(ref: MediaRef) {
-        if (input == ref) return
+        val phase = _state.value.phase
+        val inProgress = phase == TrimUiState.Phase.LOADING || phase == TrimUiState.Phase.READY || phase == TrimUiState.Phase.EXPORTING
+        if (input == ref && inProgress) return
         input = ref
+        _state.value = TrimUiState()
         viewModelScope.launch {
-            val duration = runCatching { withContext(Dispatchers.IO) { readDurationMs(Uri.parse(ref.uri)) } }
-            _state.value = duration.fold(
-                onSuccess = { TrimUiState(TrimUiState.Phase.READY, it, 0, it) },
+            _state.value = runCatching { MediaProbe.probe(context, ref.uri) }.fold(
+                onSuccess = { TrimUiState(TrimUiState.Phase.READY, it, 0, it.durationMs) },
                 onFailure = { TrimUiState(TrimUiState.Phase.ERROR, error = "Can't read video: ${it.message}") },
             )
         }
@@ -62,6 +83,8 @@ class TrimViewModel @Inject constructor(
 
     fun setPreset(preset: ExportPreset?) = _state.update { it.copy(preset = preset) }
 
+    fun setReframeMode(mode: ReframeMode) = _state.update { it.copy(reframeMode = mode) }
+
     fun export() {
         val ref = input ?: return
         val s = _state.value
@@ -69,8 +92,8 @@ class TrimViewModel @Inject constructor(
         _state.update { it.copy(phase = TrimUiState.Phase.EXPORTING, progress = 0f, error = null) }
         viewModelScope.launch {
             runCatching {
-                // Trim + preset steps go into ONE job; the planner fuses them into a single encode.
-                val steps = listOf(Step.Trim(s.startMs, s.endMs)) + s.preset?.steps().orEmpty()
+                // Trim + preset (incl. reframe mode) go into ONE job; the planner fuses them into a single encode.
+                val steps = listOf(Step.Trim(s.startMs, s.endMs)) + s.preset?.steps(s.reframeMode).orEmpty()
                 val name = (s.preset?.name?.lowercase() ?: "trim") + "_${System.currentTimeMillis()}"
                 executor.run(Job(ref, steps), name) { p ->
                     _state.update { it.copy(progress = p) }
@@ -84,20 +107,15 @@ class TrimViewModel @Inject constructor(
         }
     }
 
+    /** Back to editing the same clip, keeping range, preset and reframe mode, for another version. */
+    fun editAgain() = _state.update {
+        it.copy(phase = TrimUiState.Phase.READY, progress = 0f, output = null, outputBytes = null, error = null)
+    }
+
     fun retry() = _state.update { it.copy(phase = TrimUiState.Phase.READY, error = null) }
 
     private fun sizeOf(uri: Uri): Long? =
         context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getLong(0) else null
         }
-
-    private fun readDurationMs(uri: Uri): Long = MediaMetadataRetriever().run {
-        try {
-            setDataSource(context, uri)
-            extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
-                ?: error("unknown duration")
-        } finally {
-            release()
-        }
-    }
 }

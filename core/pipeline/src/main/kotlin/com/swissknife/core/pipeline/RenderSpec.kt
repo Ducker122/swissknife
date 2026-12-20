@@ -1,5 +1,6 @@
 package com.swissknife.core.pipeline
 
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -43,6 +44,8 @@ data class RenderSpec(
     val outputHeight: Int,
     /** True when the frame must go through crop/scale effects (false = untouched geometry). */
     val transformsFrame: Boolean,
+    /** Non-null when the picture is fitted inside the output with bars or a blurred backdrop. */
+    val padding: Padding?,
     val videoBitrate: Int?,
     val maxFrameRate: Int?,
     /**
@@ -57,6 +60,22 @@ data class RenderSpec(
     val audioMime: String?,
     val removeVideo: Boolean,
     val durationMs: Long,
+)
+
+/**
+ * The cropped picture is scaled to [contentWidth] x [contentHeight] and centred in the output;
+ * the rest is black ([ReframeMode.FIT]) or a blurred zoomed copy ([ReframeMode.FIT_BLUR]).
+ */
+data class Padding(val mode: ReframeMode, val contentWidth: Int, val contentHeight: Int) {
+    init { require(mode != ReframeMode.CROP) }
+}
+
+/** What a size cap will do to quality, so the UI can warn before exporting. */
+data class SizeQualityHint(
+    /** Short side the export will be limited to, or null if it can't fit at all. */
+    val expectedResolution: Int?,
+    /** Longest clip that still gets [RenderSpecResolver.GOOD_VIDEO_BITRATE] under the same cap. */
+    val maxDurationForGoodQualityMs: Long,
 )
 
 /** The requested file size can't be met at a watchable bitrate for this duration. */
@@ -75,6 +94,12 @@ object RenderSpecResolver {
 
     /** Frame-rate cap applied whenever a size budget is set: fewer frames, more bits per frame. */
     const val SIZE_CAPPED_FRAME_RATE = 30
+
+    /** Aspect ratios within 1% count as equal: no reframing, no bars. */
+    const val ASPECT_TOLERANCE = 0.01
+
+    /** Video bitrate we consider "looks fine" at 720p; below it the UI warns. */
+    const val GOOD_VIDEO_BITRATE = 1_000_000
 
     /** Below this the picture falls apart; refuse instead of producing mush. */
     const val MIN_VIDEO_BITRATE = 250_000
@@ -97,6 +122,7 @@ object RenderSpecResolver {
         var videoMime: String? = null
         var audioMime: String? = null
         var removeVideo = false
+        var fitTo: Step.Reframe? = null
 
         fun curW() = src.width * crop.widthFraction
         fun curH() = src.height * crop.heightFraction
@@ -104,8 +130,17 @@ object RenderSpecResolver {
         for (step in pass.steps) {
             when (step) {
                 is Step.Trim -> Unit // folded into clip above
-                is Step.Crop -> crop = crop.sub(step.left.toDouble(), step.top.toDouble(), step.right.toDouble(), step.bottom.toDouble())
-                is Step.Reframe -> crop = reframe(crop, curW(), curH(), step.aspect)
+                is Step.Crop -> {
+                    require(fitTo == null) { FIT_LAST }
+                    crop = crop.sub(step.left.toDouble(), step.top.toDouble(), step.right.toDouble(), step.bottom.toDouble())
+                }
+                is Step.Reframe -> {
+                    require(fitTo == null) { FIT_LAST }
+                    when (step.mode) {
+                        ReframeMode.CROP -> crop = reframe(crop, curW(), curH(), step.aspect)
+                        ReframeMode.FIT, ReframeMode.FIT_BLUR -> fitTo = step
+                    }
+                }
                 is Step.Compress -> {
                     bitrate = minOfNullable(bitrate, step.videoBitrate)
                     maxResolution = minOfNullable(maxResolution, step.maxResolution)
@@ -132,19 +167,31 @@ object RenderSpecResolver {
         }
         val reencodeAudio = targetSize != null && src.hasAudio
 
-        // Final size: cropped size, scaled down (never up) so the short side fits maxResolution.
+        // Picture size after cropping. In FIT modes the output is a canvas of the target aspect that
+        // just contains the picture; then everything is scaled down (never up) so the output's short
+        // side fits maxResolution.
         val w = curW()
         val h = curH()
-        val scale = maxResolution?.let { min(1.0, it / min(w, h)) } ?: 1.0
-        val outW = even(w * scale)
-        val outH = even(h * scale)
+        val fit = fitTo?.takeIf { !sameAspect(w / h, it.aspect.ratio) }
+        val (canvasW, canvasH) = when {
+            fit == null -> w to h
+            w / h > fit.aspect.ratio -> w to w / fit.aspect.ratio // wider: bars top and bottom
+            else -> h * fit.aspect.ratio to h                     // taller: bars left and right
+        }
+        val scale = maxResolution?.let { min(1.0, it / min(canvasW, canvasH)) } ?: 1.0
+        val outW = even(canvasW * scale)
+        val outH = even(canvasH * scale)
+        val padding = fit?.let {
+            Padding(it.mode, contentWidth = min(outW, (w * scale).roundToInt()), contentHeight = min(outH, (h * scale).roundToInt()))
+        }
 
         return RenderSpec(
             clip = clip,
             crop = crop,
             outputWidth = outW,
             outputHeight = outH,
-            transformsFrame = !crop.isFull || outW != src.width || outH != src.height,
+            transformsFrame = !crop.isFull || padding != null || outW != src.width || outH != src.height,
+            padding = padding,
             videoBitrate = bitrate,
             maxFrameRate = frameRate,
             reencodeAudio = reencodeAudio,
@@ -155,6 +202,24 @@ object RenderSpecResolver {
             removeVideo = removeVideo,
             durationMs = durationMs,
         )
+    }
+
+    private const val FIT_LAST = "A fit reframe must be the last crop/reframe step"
+
+    fun sameAspect(a: Double, b: Double) = abs(a / b - 1) <= ASPECT_TOLERANCE
+
+    /**
+     * Quality preview for a size cap, or null when there's nothing to warn about
+     * (the clip gets at least [GOOD_VIDEO_BITRATE]).
+     */
+    fun sizeQualityHint(sizeBytes: Long, durationMs: Long, hasAudio: Boolean = true): SizeQualityHint? {
+        if (durationMs <= 0) return null
+        val audio = if (hasAudio) AUDIO_BITRATE else 0
+        val budget = videoBitrateForSize(sizeBytes, durationMs, audio)
+        if (budget >= GOOD_VIDEO_BITRATE) return null
+        val goodMs = (sizeBytes * 8.0 * SIZE_HEADROOM / (GOOD_VIDEO_BITRATE + audio) * 1000).toLong()
+        val resolution = if (budget < MIN_VIDEO_BITRATE) null else resolutionForBitrate(budget.toInt()) ?: 1080
+        return SizeQualityHint(resolution, goodMs)
     }
 
     /** Centre-crop the current window to [aspect]. */

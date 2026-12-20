@@ -30,11 +30,16 @@ enum class ExportPreset(
     /** WhatsApp's long-standing 16 MB video limit; 720p keeps quality sane at that size. */
     WHATSAPP("WhatsApp", aspect = null, maxResolution = 720, videoBitrate = 2_000_000, maxSizeBytes = 16_000_000, maxFrameRate = 30);
 
-    fun steps(): List<Step> = listOfNotNull(
-        aspect?.let { Step.Reframe(it, trackSubject = false) },
+    /** @param reframeMode how to handle a source whose aspect differs from [aspect] (ignored if null). */
+    fun steps(reframeMode: ReframeMode = ReframeMode.CROP): List<Step> = listOfNotNull(
+        aspect?.let { Step.Reframe(it, trackSubject = false, mode = reframeMode) },
         Step.Compress(videoBitrate = videoBitrate, maxResolution = maxResolution, targetSizeBytes = maxSizeBytes, maxFrameRate = maxFrameRate),
         Step.Convert(Container.MP4, videoMime = H264, audioMime = AAC),
     )
+
+    /** True when the source needs reframing for this preset, i.e. a [ReframeMode] choice matters. */
+    fun needsReframe(sourceWidth: Int, sourceHeight: Int): Boolean =
+        aspect != null && !RenderSpecResolver.sameAspect(sourceWidth.toDouble() / sourceHeight, aspect.ratio)
 
     companion object {
         const val H264 = "video/avc"

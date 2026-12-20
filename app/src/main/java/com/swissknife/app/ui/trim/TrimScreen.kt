@@ -14,6 +14,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -36,6 +39,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.swissknife.app.ui.trim.TrimUiState.Phase
 import com.swissknife.core.pipeline.ExportPreset
 import com.swissknife.core.pipeline.MediaRef
+import com.swissknife.core.pipeline.ReframeMode
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -90,6 +94,32 @@ fun TrimScreen(input: MediaRef, onDone: () -> Unit, vm: TrimViewModel = hiltView
                         }
                     }
                     state.preset?.let { Text(it.summary, style = MaterialTheme.typography.bodySmall) }
+                    if (state.showReframeChoice) {
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            val modes = ReframeMode.entries
+                            modes.forEachIndexed { i, mode ->
+                                SegmentedButton(
+                                    selected = state.reframeMode == mode,
+                                    onClick = { vm.setReframeMode(mode) },
+                                    shape = SegmentedButtonDefaults.itemShape(i, modes.size),
+                                    enabled = state.phase == Phase.READY,
+                                ) { Text(mode.label) }
+                            }
+                        }
+                    }
+                    state.qualityHint?.let { hint ->
+                        val mb = "%.0f MB".format((state.preset?.maxSizeBytes ?: 0) / 1_000_000.0)
+                        Text(
+                            if (hint.expectedResolution == null) {
+                                "Too long to fit in $mb. Trim to ${formatMs(hint.maxDurationForGoodQualityMs)} or less."
+                            } else {
+                                "At $mb this will be about ${hint.expectedResolution}p and look rough. " +
+                                    "Trim to ${formatMs(hint.maxDurationForGoodQualityMs)} or less for clearer video."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     if (state.phase == Phase.EXPORTING) {
                         LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth())
                     } else {
@@ -108,6 +138,7 @@ fun TrimScreen(input: MediaRef, onDone: () -> Unit, vm: TrimViewModel = hiltView
                             )
                         }) { Text("Open") }
                     }
+                    Button(onClick = vm::editAgain) { Text("Make another edit") }
                     OutlinedButton(onClick = onDone) { Text("Done") }
                 }
             }
@@ -125,4 +156,11 @@ private val ExportPreset.summary: String
         append(aspect?.let { "${it.width}:${it.height}, " } ?: "keeps aspect, ")
         append("up to ${maxResolution}p, H.264")
         maxSizeBytes?.let { append(", max %.0f MB".format(it / 1_000_000.0)) }
+    }
+
+private val ReframeMode.label: String
+    get() = when (this) {
+        ReframeMode.CROP -> "Crop"
+        ReframeMode.FIT -> "Fit"
+        ReframeMode.FIT_BLUR -> "Fit + blur"
     }
