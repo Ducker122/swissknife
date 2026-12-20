@@ -43,8 +43,8 @@ import com.swissknife.core.pipeline.ReframeMode
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TrimScreen(input: MediaRef, onDone: () -> Unit, vm: TrimViewModel = hiltViewModel(key = input.uri)) {
-    LaunchedEffect(input) { vm.load(input) }
+fun TrimScreen(input: MediaRef, session: Int, onDone: () -> Unit, vm: TrimViewModel = hiltViewModel(key = input.uri)) {
+    LaunchedEffect(input, session) { vm.load(input, session) }
     val state by vm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     BackHandler(onBack = onDone)

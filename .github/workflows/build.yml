@@ -27,7 +27,7 @@ jobs:
           gradle-version: "8.11.1" # matches gradle/wrapper/gradle-wrapper.properties
 
       - name: Unit tests
-        run: gradle :core:pipeline:test
+        run: gradle :core:pipeline:test :app:testStoreDebugUnitTest
 
       - name: Build store + full (debug)
         run: gradle :app:assembleStoreDebug :app:assembleFullDebug

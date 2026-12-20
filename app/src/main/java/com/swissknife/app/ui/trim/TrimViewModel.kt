@@ -61,14 +61,18 @@ class TrimViewModel @Inject constructor(
     val state: StateFlow<TrimUiState> = _state
     private var input: MediaRef? = null
 
+    private var loadedSession: Int? = null
+
     /**
-     * Called whenever the Trim screen opens for [ref]. The ViewModel is keyed by URI and outlives the
-     * screen, so re-opening the same clip after an export must start a fresh edit, not show "Saved".
+     * Called whenever the Trim screen is composed for [ref] in edit [session]. The same session means the
+     * screen was only recreated (e.g. rotation): keep everything, including a finished "Saved" result.
+     * A new session means the user opened the clip again: start a fresh edit, unless an export of this
+     * clip is still running, which keeps showing its progress.
      */
-    fun load(ref: MediaRef) {
-        val phase = _state.value.phase
-        val inProgress = phase == TrimUiState.Phase.LOADING || phase == TrimUiState.Phase.READY || phase == TrimUiState.Phase.EXPORTING
-        if (input == ref && inProgress) return
+    fun load(ref: MediaRef, session: Int) {
+        if (input == ref && loadedSession == session) return
+        loadedSession = session
+        if (input == ref && _state.value.phase == TrimUiState.Phase.EXPORTING) return
         input = ref
         _state.value = TrimUiState()
         viewModelScope.launch {

@@ -5,14 +5,12 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import com.swissknife.app.ui.home.HomeScreen
 import com.swissknife.app.ui.theme.SwissKnifeTheme
 import com.swissknife.app.ui.trim.TrimScreen
-import com.swissknife.core.pipeline.MediaKind
-import com.swissknife.core.pipeline.MediaRef
 import com.swissknife.core.pipeline.Tool
 import com.swissknife.core.pipeline.ToolRouter
 import dagger.hilt.android.AndroidEntryPoint
@@ -23,26 +21,27 @@ class MainActivity : ComponentActivity() {
 
     @Inject lateinit var router: ToolRouter
 
-    /** Media currently being worked on, plus the tool the user picked. */
-    private var current by mutableStateOf<MediaRef?>(null)
-    private var tool by mutableStateOf<Tool?>(null)
+    /** Survives rotation; plain activity fields would be reset when the activity is recreated. */
+    private val main: MainViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Only a fresh launch carries a new share; after rotation the intent is the old one.
         if (savedInstanceState == null) handle(intent)
 
         setContent {
             SwissKnifeTheme {
-                val media = current
-                if (media != null && tool == Tool.TRIM) {
-                    TrimScreen(input = media, onDone = { tool = null; current = null })
+                val session by main.session.collectAsStateWithLifecycle()
+                val media = session.media
+                if (media != null && session.tool == Tool.TRIM) {
+                    TrimScreen(input = media, session = session.id, onDone = main::close)
                 } else {
                     HomeScreen(
                         shared = media,
                         suggestions = media?.let(router::suggest).orEmpty(),
-                        onPicked = { picked -> current = picked; tool = null },
-                        onTool = { tool = it },
+                        onPicked = main::open,
+                        onTool = main::chooseTool,
                     )
                 }
             }
@@ -56,9 +55,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handle(intent: Intent) {
-        val first = ShareIntake.parse(intent, contentResolver).firstOrNull() ?: return
-        current = first
-        // Single obvious tool for video in phase 1: jump straight in.
-        tool = if (first.kind == MediaKind.VIDEO) Tool.TRIM else null
+        ShareIntake.parse(intent, contentResolver).firstOrNull()?.let(main::open)
     }
 }
