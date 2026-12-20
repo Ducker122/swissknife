@@ -9,6 +9,7 @@ import androidx.activity.viewModels
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import com.swissknife.app.ui.home.HomeScreen
+import com.swissknife.app.ui.picker.ToolPickerScreen
 import com.swissknife.app.ui.theme.SwissKnifeTheme
 import com.swissknife.app.ui.trim.TrimScreen
 import com.swissknife.core.pipeline.Tool
@@ -34,14 +35,13 @@ class MainActivity : ComponentActivity() {
             SwissKnifeTheme {
                 val session by main.session.collectAsStateWithLifecycle()
                 val media = session.media
-                if (media != null && session.tool == Tool.TRIM) {
-                    TrimScreen(input = media, session = session.id, onDone = main::close)
-                } else {
-                    HomeScreen(
-                        shared = media,
-                        suggestions = media?.let(router::suggest).orEmpty(),
-                        onPicked = main::open,
-                        onTool = main::chooseTool,
+                when {
+                    media == null -> HomeScreen(onPicked = main::open)
+                    session.tool == Tool.TRIM -> TrimScreen(
+                        input = media, session = session.id, onBack = main::backToPicker, onDone = main::close,
+                    )
+                    else -> ToolPickerScreen(
+                        media = media, tools = router.suggest(media), onTool = main::chooseTool, onBack = main::close,
                     )
                 }
             }

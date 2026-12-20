@@ -43,18 +43,18 @@ import com.swissknife.core.pipeline.ReframeMode
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TrimScreen(input: MediaRef, session: Int, onDone: () -> Unit, vm: TrimViewModel = hiltViewModel(key = input.uri)) {
+fun TrimScreen(input: MediaRef, session: Int, onBack: () -> Unit, onDone: () -> Unit, vm: TrimViewModel = hiltViewModel(key = input.uri)) {
     LaunchedEffect(input, session) { vm.load(input, session) }
     val state by vm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    BackHandler(onBack = onDone)
+    BackHandler(onBack = onBack)
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Trim") },
                 navigationIcon = {
-                    IconButton(onClick = onDone) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
                 },
             )
         },

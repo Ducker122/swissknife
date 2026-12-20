@@ -2,7 +2,6 @@ package com.swissknife.app
 
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
-import com.swissknife.core.pipeline.MediaKind
 import com.swissknife.core.pipeline.MediaRef
 import com.swissknife.core.pipeline.Tool
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -25,14 +24,14 @@ class MainViewModel @Inject constructor(private val saved: SavedStateHandle) : V
     private val _session = MutableStateFlow(restore())
     val session: StateFlow<Session> = _session
 
-    /** New media from the share sheet or the picker: always a new edit session. */
-    fun open(media: MediaRef) {
-        // Single obvious tool for video in phase 1: jump straight in.
-        val tool = if (media.kind == MediaKind.VIDEO) Tool.TRIM else null
-        set(Session(media, tool, _session.value.id + 1))
-    }
+    /** New media from the share sheet or the picker: a new edit session, starting on the tool picker. */
+    fun open(media: MediaRef) = set(Session(media, tool = null, id = _session.value.id + 1))
 
+    /** One tap on the picker. Same session, so the tool keeps any edit already in progress. */
     fun chooseTool(tool: Tool) = set(_session.value.copy(tool = tool))
+
+    /** Back from a tool to "What do you want to do?" for the same media. */
+    fun backToPicker() = set(_session.value.copy(tool = null))
 
     /** Leave the tool and forget the media (back to home). */
     fun close() = set(Session(null, null, _session.value.id + 1))

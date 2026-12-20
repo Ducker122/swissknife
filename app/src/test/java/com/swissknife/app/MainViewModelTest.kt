@@ -13,7 +13,7 @@ class MainViewModelTest {
 
     @Test fun `recreated activity restores media, tool and the same session`() {
         val saved = SavedStateHandle()
-        val before = MainViewModel(saved).apply { open(video) }.session.value
+        val before = MainViewModel(saved).apply { open(video); chooseTool(Tool.TRIM) }.session.value
 
         val after = MainViewModel(saved).session.value // what a recreated screen sees
 
@@ -39,6 +39,25 @@ class MainViewModelTest {
         vm.chooseTool(Tool.CROP)
         assertEquals(id, vm.session.value.id)
         assertEquals(Tool.CROP, MainViewModel(SavedStateHandle(mapOf("tool" to "CROP"))).session.value.tool)
+    }
+
+    @Test fun `any shared or picked file starts on the tool picker`() {
+        val vm = MainViewModel(SavedStateHandle())
+        for (ref in listOf(video, MediaRef("content://media/external/images/1", "image/jpeg"))) {
+            vm.open(ref)
+            assertNull("${ref.mimeType} must land on the picker, not jump into a tool", vm.session.value.tool)
+        }
+    }
+
+    @Test fun `back from a tool returns to the picker in the same session`() {
+        val vm = MainViewModel(SavedStateHandle())
+        vm.open(video)
+        vm.chooseTool(Tool.TRIM)
+        val id = vm.session.value.id
+        vm.backToPicker()
+        assertEquals(video, vm.session.value.media)
+        assertNull(vm.session.value.tool)
+        assertEquals("re-entering Trim keeps the edit", id, vm.session.value.id)
     }
 
     @Test fun `close survives recreation too`() {
