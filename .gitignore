@@ -1,6 +1,6 @@
 *.iml
 .gradle/
-/local.properties
+local.properties
 .idea/
 .DS_Store
 build/
@@ -9,3 +9,13 @@ build/
 .cxx
 .kotlin/
 *.keystore
+*.jks
+google-services.json
+
+# Signing material and model build outputs
+keystore.properties
+tools/.venv/
+tools/work/
+*.tflite
+*.pth
+*.onnx

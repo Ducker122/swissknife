@@ -8,6 +8,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import com.swissknife.app.ui.cutout.CutoutScreen
+import com.swissknife.app.ui.settings.SettingsScreen
 import com.swissknife.app.ui.home.HomeScreen
 import com.swissknife.app.ui.picker.ToolPickerScreen
 import com.swissknife.app.ui.theme.SwissKnifeTheme
@@ -34,11 +39,17 @@ class MainActivity : ComponentActivity() {
         setContent {
             SwissKnifeTheme {
                 val session by main.session.collectAsStateWithLifecycle()
+                var settingsOpen by rememberSaveable { mutableStateOf(false) }
+                val openSettings = { settingsOpen = true }
                 val media = session.media
                 when {
-                    media == null -> HomeScreen(onPicked = main::open)
+                    settingsOpen -> SettingsScreen(onBack = { settingsOpen = false })
+                    media == null -> HomeScreen(onPicked = main::open, onOpenSettings = openSettings)
                     session.tool == Tool.TRIM -> TrimScreen(
                         input = media, session = session.id, onBack = main::backToPicker, onDone = main::close,
+                    )
+                    session.tool == Tool.REMOVE_BG -> CutoutScreen(
+                        input = media, onBack = main::backToPicker, onDone = main::close, onOpenSettings = openSettings,
                     )
                     else -> ToolPickerScreen(
                         media = media, tools = router.suggest(media), onTool = main::chooseTool, onBack = main::close,

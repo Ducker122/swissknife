@@ -12,18 +12,17 @@ import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** Publishes a finished file to the shared MediaStore (Movies/SwissKnife or Music/SwissKnife). */
+/** Publishes a finished file to the shared MediaStore (Movies/, Music/ or Pictures/SwissKnife). */
 @Singleton
 class MediaStoreSaver @Inject constructor(@ApplicationContext private val context: Context) {
 
     suspend fun save(file: File, displayName: String, mimeType: String): Uri = withContext(Dispatchers.IO) {
-        val audio = mimeType.startsWith("audio/")
-        val collection = if (audio) {
-            MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        } else {
-            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val volume = MediaStore.VOLUME_EXTERNAL_PRIMARY
+        val (collection, dir) = when {
+            mimeType.startsWith("audio/") -> MediaStore.Audio.Media.getContentUri(volume) to Environment.DIRECTORY_MUSIC
+            mimeType.startsWith("image/") -> MediaStore.Images.Media.getContentUri(volume) to Environment.DIRECTORY_PICTURES
+            else -> MediaStore.Video.Media.getContentUri(volume) to Environment.DIRECTORY_MOVIES
         }
-        val dir = if (audio) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)

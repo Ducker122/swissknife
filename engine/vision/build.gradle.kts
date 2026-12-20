@@ -11,6 +11,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    // .tflite models are downloaded at runtime (GitHub release models-v1), never bundled.
 }
 
 kotlin { jvmToolchain(17) }
@@ -18,6 +19,10 @@ kotlin { jvmToolchain(17) }
 dependencies {
     api(project(":core:pipeline"))
     implementation(libs.kotlinx.coroutines.android)
-    // TODO(roadmap 3/4): ML Kit Subject Segmentation or U²-Net (Apache-2.0) via LiteRT; face/person tracking.
-    //  Do NOT use BRIA RMBG-1.4/2.0 (non-commercial licence). Check every model licence before adding it.
+    // LiteRT (Apache-2.0): classic Interpreter API, CPU/XNNPACK, no Play Services. Both flavors.
+    implementation(libs.litert)
+    // Models: U²-Net / U²-Netp only. IS-Net, BRIA RMBG and anything trained on DIS5K are
+    // excluded for licence reasons (see CLAUDE.md). Check every model licence before adding it.
+
+    testImplementation(libs.junit)
 }

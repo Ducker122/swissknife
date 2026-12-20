@@ -67,6 +67,9 @@ dependencies {
     implementation(project(":engine:vision"))
     implementation(project(":engine:speech"))
     "fullImplementation"(project(":feature:download"))
+    // Store build only: ML Kit Subject Segmentation (Google Play services, proprietary ML Kit terms)
+    // as an alternative cutout engine to compare with U²-Net. Never in `full` (F-Droid / no GMS).
+    "storeImplementation"(libs.mlkit.subject.segmentation)
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
