@@ -22,7 +22,7 @@ class DirectFileDownloader : Downloader {
             val conn = URI(url).toURL().openConnection() as HttpURLConnection
             try {
                 conn.connect()
-                check(conn.responseCode in 200..299) { "HTTP ${conn.responseCode}" }
+                if (conn.responseCode !in 200..299) throw DownloadException("Download failed (HTTP ${conn.responseCode})")
                 val name = URI(url).path.substringAfterLast('/').ifBlank { "download" }
                 val out = File(destDir, name)
                 val total = conn.contentLengthLong
