@@ -143,6 +143,69 @@ class FusingTest {
         assertEquals(recipe, Recipe.fromJson(recipe.toJson()))
     }
 
+    // ---- Size caps: audio, frame rate and measured correction ----
+
+    @Test fun `size cap re-encodes audio at a known bitrate and caps frame rate`() {
+        val spec = RenderSpecResolver.resolve(singlePass(Step.Trim(0, 60_000), *ExportPreset.WHATSAPP.steps().toTypedArray()), landscape1080)
+        assertTrue(spec.reencodeAudio, "a copied audio track has an unknown bitrate")
+        assertEquals(RenderSpecResolver.AUDIO_BITRATE, spec.audioBitrate)
+        assertEquals(30, spec.maxFrameRate)
+    }
+
+    @Test fun `size cap on a silent video does not force audio`() {
+        val spec = RenderSpecResolver.resolve(singlePass(*ExportPreset.WHATSAPP.steps().toTypedArray()), landscape1080.copy(durationMs = 30_000, hasAudio = false))
+        assertFalse(spec.reencodeAudio)
+    }
+
+    @Test fun `presets without size cap copy audio and cap at 60 fps`() {
+        val spec = RenderSpecResolver.resolve(singlePass(*ExportPreset.VERTICAL_SHORT.steps().toTypedArray()), landscape1080)
+        assertFalse(spec.reencodeAudio)
+        assertNull(spec.audioBitrate)
+        assertEquals(60, spec.maxFrameRate)
+    }
+
+    @Test fun `any size cap forces 30 fps even if a step allowed more`() {
+        val spec = RenderSpecResolver.resolve(singlePass(Step.Compress(maxFrameRate = 60, targetSizeBytes = 50_000_000)), landscape1080)
+        assertEquals(30, spec.maxFrameRate)
+    }
+
+    @Test fun `strictest frame rate wins`() {
+        val spec = RenderSpecResolver.resolve(singlePass(Step.Compress(maxFrameRate = 60), Step.Compress(maxFrameRate = 24)), landscape1080)
+        assertEquals(24, spec.maxFrameRate)
+    }
+
+    @Test fun `correction scales video by measured overshoot and keeps audio fixed`() {
+        // The failing phone case: 221.8 s screen recording, 16 MB cap, 403 kbps requested.
+        val durationMs = 221_834L
+        val seconds = durationMs / 1000.0
+        val requested = 402_847
+        val videoBytes = (requested * 1.5 * seconds / 8).toLong()   // encoder overshot 1.5x
+        val audioBytes = (128_000 * seconds / 8).toLong()           // re-encoded audio, as budgeted
+        val next = RenderSpecResolver.correctedVideoBitrate(16_000_000, durationMs, requested, videoBytes, audioBytes)!!
+        val expected = (16_000_000 * 8 * RenderSpecResolver.SIZE_HEADROOM / seconds - 128_000) / 1.5
+        assertClose(expected, next.toDouble(), tolerance = 2.0)
+        // predicted file with the same overshoot fits the cap
+        assertTrue((next * 1.5 + 128_000) * seconds / 8 <= 16_000_000)
+    }
+
+    @Test fun `correction gives up when copied high-bitrate audio leaves no room`() {
+        val durationMs = 221_834L
+        val seconds = durationMs / 1000.0
+        val requested = 402_847
+        val next = RenderSpecResolver.correctedVideoBitrate(
+            16_000_000, durationMs, requested,
+            measuredVideoBytes = (requested * 2.0 * seconds / 8).toLong(),
+            measuredAudioBytes = (320_000 * seconds / 8).toLong(),
+        )
+        assertNull(next)
+    }
+
+    @Test fun `correction always lowers the request`() {
+        // Overshoot came only from audio; video was on target. Still must go down.
+        val next = RenderSpecResolver.correctedVideoBitrate(16_000_000, 60_000, 1_000_000, 1_000_000L * 60 / 8, 400_000L * 60 / 8)!!
+        assertTrue(next < 1_000_000)
+    }
+
     private fun assertClose(expected: Double, actual: Double, tolerance: Double = 1e-6) =
         assertTrue(abs(expected - actual) <= tolerance, "expected $expected but was $actual")
 }

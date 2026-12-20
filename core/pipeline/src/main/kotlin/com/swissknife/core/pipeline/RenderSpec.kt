@@ -44,6 +44,13 @@ data class RenderSpec(
     /** True when the frame must go through crop/scale effects (false = untouched geometry). */
     val transformsFrame: Boolean,
     val videoBitrate: Int?,
+    val maxFrameRate: Int?,
+    /**
+     * Force audio through the encoder at [audioBitrate] instead of copying the source track.
+     * Needed for size caps: a copied track keeps the source's (unknown, often 256-320 kbps) bitrate.
+     */
+    val reencodeAudio: Boolean,
+    val audioBitrate: Int?,
     /** Set when a target size was requested: the engine re-checks the file against it. */
     val targetSizeBytes: Long?,
     val videoMime: String?,
@@ -66,6 +73,9 @@ object RenderSpecResolver {
     /** Share of the target size given to audio+video; the rest covers container overhead and encoder overshoot. */
     const val SIZE_HEADROOM = 0.92
 
+    /** Frame-rate cap applied whenever a size budget is set: fewer frames, more bits per frame. */
+    const val SIZE_CAPPED_FRAME_RATE = 30
+
     /** Below this the picture falls apart; refuse instead of producing mush. */
     const val MIN_VIDEO_BITRATE = 250_000
 
@@ -83,6 +93,7 @@ object RenderSpecResolver {
         var maxResolution: Int? = null
         var bitrate: Int? = null
         var targetSize: Long? = null
+        var frameRate: Int? = null
         var videoMime: String? = null
         var audioMime: String? = null
         var removeVideo = false
@@ -99,6 +110,7 @@ object RenderSpecResolver {
                     bitrate = minOfNullable(bitrate, step.videoBitrate)
                     maxResolution = minOfNullable(maxResolution, step.maxResolution)
                     targetSize = minOfNullable(targetSize, step.targetSizeBytes)
+                    frameRate = minOfNullable(frameRate, step.maxFrameRate)
                 }
                 is Step.Convert -> {
                     step.videoMime?.let { videoMime = it }
@@ -116,7 +128,9 @@ object RenderSpecResolver {
             }
             bitrate = minOfNullable(bitrate, budget.toInt())
             maxResolution = minOfNullable(maxResolution, resolutionForBitrate(bitrate!!))
+            frameRate = minOfNullable(frameRate, SIZE_CAPPED_FRAME_RATE)
         }
+        val reencodeAudio = targetSize != null && src.hasAudio
 
         // Final size: cropped size, scaled down (never up) so the short side fits maxResolution.
         val w = curW()
@@ -132,6 +146,9 @@ object RenderSpecResolver {
             outputHeight = outH,
             transformsFrame = !crop.isFull || outW != src.width || outH != src.height,
             videoBitrate = bitrate,
+            maxFrameRate = frameRate,
+            reencodeAudio = reencodeAudio,
+            audioBitrate = if (reencodeAudio) AUDIO_BITRATE else null,
             targetSizeBytes = targetSize,
             videoMime = videoMime,
             audioMime = audioMime,
@@ -163,6 +180,26 @@ object RenderSpecResolver {
     fun maxDurationForSize(sizeBytes: Long, hasAudio: Boolean): Long {
         val perSecond = MIN_VIDEO_BITRATE + if (hasAudio) AUDIO_BITRATE else 0
         return (sizeBytes * 8.0 * SIZE_HEADROOM / perSecond * 1000).toLong()
+    }
+
+    /**
+     * After an export overshot [targetSizeBytes], work out the next video bitrate from what the encoder
+     * actually produced: audio is treated as fixed, and the video request is scaled by the encoder's
+     * measured overshoot. Returns null when even that can't fit at [MIN_VIDEO_BITRATE].
+     */
+    fun correctedVideoBitrate(
+        targetSizeBytes: Long,
+        durationMs: Long,
+        requestedVideoBitrate: Int,
+        measuredVideoBytes: Long,
+        measuredAudioBytes: Long,
+    ): Int? {
+        val seconds = durationMs / 1000.0
+        val actualVideoBps = measuredVideoBytes * 8 / seconds
+        val overshoot = (actualVideoBps / requestedVideoBitrate).coerceAtLeast(1.0)
+        val videoBudget = targetSizeBytes * 8.0 * SIZE_HEADROOM / seconds - measuredAudioBytes * 8 / seconds
+        val next = videoBudget / overshoot
+        return if (next < MIN_VIDEO_BITRATE) null else min(next, requestedVideoBitrate * 0.95).toInt()
     }
 
     /** Lower bitrates look better at lower resolutions; cap the short side accordingly. */

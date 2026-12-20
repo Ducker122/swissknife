@@ -54,17 +54,20 @@ sealed interface Step {
      * @param videoBitrate cap in bits/s
      * @param maxResolution cap on the frame's SHORT side in pixels (1080 = "1080p" for both 16:9 and 9:16)
      * @param targetSizeBytes cap on the output file size; the bitrate is derived from the clip duration
+     * @param maxFrameRate cap in fps; higher-rate sources (e.g. 90-120 fps screen recordings) drop frames
      */
     @Serializable @SerialName("compress")
     data class Compress(
         val videoBitrate: Int? = null,
         val maxResolution: Int? = null,
         val targetSizeBytes: Long? = null,
+        val maxFrameRate: Int? = null,
     ) : Step {
         init {
             require(videoBitrate == null || videoBitrate > 0)
             require(maxResolution == null || maxResolution >= 16)
             require(targetSizeBytes == null || targetSizeBytes > 0)
+            require(maxFrameRate == null || maxFrameRate > 0)
         }
         override val engine get() = EngineKind.MEDIA3
     }

@@ -2,13 +2,20 @@ package com.swissknife.engine.media
 
 import android.content.Context
 import android.media.MediaCodecInfo
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.util.Log
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.Format
 import androidx.media3.effect.Crop
+import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.Presentation
+import androidx.media3.transformer.AudioEncoderSettings
+import androidx.media3.transformer.Codec
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
@@ -46,19 +53,68 @@ class Media3Engine(private val context: Context) {
         val source = probe(inputUri)
         var spec = RenderSpecResolver.resolve(pass, source)
         export(spec, inputUri, output, onProgress)
+        var stats = measure(output, spec)
 
-        // Hardware encoders treat bitrate as a target, not a ceiling. If a size cap was overshot,
-        // re-encode once with the bitrate scaled down by the overshoot (plus margin).
-        val target = spec.targetSizeBytes
-        if (target != null && output.length() > target && spec.videoBitrate != null) {
-            val ratio = target.toDouble() / output.length() * 0.95
-            spec = spec.copy(videoBitrate = (spec.videoBitrate!! * ratio).toInt())
-            export(spec, inputUri, output) { onProgress(it) }
-            check(output.length() <= target) {
-                "Couldn't get the file under %.0f MB. Try a shorter clip.".format(target / 1_000_000.0)
-            }
+        // Hardware encoders treat bitrate as a target, not a ceiling (especially at low bitrates).
+        // If a size cap was overshot, re-encode using what the encoder ACTUALLY produced.
+        val target = spec.targetSizeBytes ?: return output
+        var retries = 0
+        while (output.length() > target) {
+            val requested = spec.videoBitrate ?: break
+            val next = RenderSpecResolver.correctedVideoBitrate(target, spec.durationMs, requested, stats.videoBytes, stats.audioBytes)
+            if (next == null || retries >= MAX_SIZE_RETRIES) throw sizeCapFailure(target, spec, stats)
+            retries++
+            spec = spec.copy(videoBitrate = next)
+            export(spec, inputUri, output, onProgress)
+            stats = measure(output, spec)
         }
         return output
+    }
+
+    private fun sizeCapFailure(target: Long, spec: RenderSpec, stats: TrackStats): IllegalStateException {
+        // Per-second cost at the lowest usable quality, using the measured audio and encoder overshoot.
+        val seconds = spec.durationMs / 1000.0
+        val audioBps = stats.audioBytes * 8 / seconds
+        val overshoot = (stats.videoBytes * 8 / seconds / (spec.videoBitrate ?: 1)).coerceAtLeast(1.0)
+        val maxSeconds = target * 8.0 * RenderSpecResolver.SIZE_HEADROOM / (audioBps + RenderSpecResolver.MIN_VIDEO_BITRATE * overshoot)
+        return IllegalStateException(
+            "Couldn't get this %.0f s clip under %.0f MB (came out at %.1f MB). Trim it to about %.0f s or less."
+                .format(seconds, target / 1_000_000.0, stats.totalBytes / 1_000_000.0, maxSeconds)
+        )
+    }
+
+    private data class TrackStats(val videoBytes: Long, val audioBytes: Long, val totalBytes: Long)
+
+    /** Sums sample sizes per track type, so overshoot can be attributed to video or audio. */
+    private suspend fun measure(file: File, spec: RenderSpec): TrackStats = withContext(Dispatchers.IO) {
+        val ex = MediaExtractor()
+        var video = 0L
+        var audio = 0L
+        try {
+            ex.setDataSource(file.absolutePath)
+            val kinds = (0 until ex.trackCount).map { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME).orEmpty() }
+            kinds.indices.forEach(ex::selectTrack)
+            while (true) {
+                val track = ex.sampleTrackIndex
+                if (track < 0) break
+                val size = ex.sampleSize
+                if (kinds[track].startsWith("video/")) video += size else if (kinds[track].startsWith("audio/")) audio += size
+                ex.advance()
+            }
+        } finally {
+            ex.release()
+        }
+        val seconds = spec.durationMs / 1000.0
+        Log.i(
+            TAG,
+            "export %dx%d fps<=%s: requested video %s kbps, audio %s; got video %.0f kbps, audio %.0f kbps, file %.2f MB (cap %s)".format(
+                spec.outputWidth, spec.outputHeight, spec.maxFrameRate ?: "src",
+                spec.videoBitrate?.div(1000) ?: "default", spec.audioBitrate?.let { "${it / 1000} kbps" } ?: "copied",
+                video * 8 / seconds / 1000, audio * 8 / seconds / 1000, file.length() / 1_000_000.0,
+                spec.targetSizeBytes?.let { "%.1f MB".format(it / 1_000_000.0) } ?: "none",
+            )
+        )
+        TrackStats(video, audio, file.length())
     }
 
     /** Reads size (in display orientation), duration and audio presence. */
@@ -100,6 +156,8 @@ class Media3Engine(private val context: Context) {
                 .build()
 
             val videoEffects = mutableListOf<Effect>()
+            // Drop frames first so crop/scale run on fewer frames (90-120 fps screen recordings -> cap).
+            spec.maxFrameRate?.let { videoEffects += FrameDropEffect.createDefaultFrameDropEffect(it.toFloat()) }
             if (spec.transformsFrame) {
                 val c = spec.crop
                 if (!c.isFull) {
@@ -128,22 +186,7 @@ class Media3Engine(private val context: Context) {
                 .apply {
                     spec.videoMime?.let { setVideoMimeType(it) }
                     spec.audioMime?.let { setAudioMimeType(it) }
-                    spec.videoBitrate?.let { bitrate ->
-                        val settings = VideoEncoderSettings.Builder()
-                            .setBitrate(bitrate)
-                            .apply {
-                                // A size cap needs predictable output; CBR overshoots far less than VBR.
-                                if (spec.targetSizeBytes != null) {
-                                    setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
-                                }
-                            }
-                            .build()
-                        setEncoderFactory(
-                            DefaultEncoderFactory.Builder(context)
-                                .setRequestedVideoEncoderSettings(settings)
-                                .build()
-                        )
-                    }
+                    setEncoderFactory(encoderFactory(spec))
                 }
                 .build()
 
@@ -182,4 +225,40 @@ class Media3Engine(private val context: Context) {
             }
             onProgress(1f)
         }
+
+    private fun encoderFactory(spec: RenderSpec): Codec.EncoderFactory {
+        val factory = DefaultEncoderFactory.Builder(context)
+            .apply {
+                spec.videoBitrate?.let { bitrate ->
+                    setRequestedVideoEncoderSettings(
+                        VideoEncoderSettings.Builder()
+                            .setBitrate(bitrate)
+                            .apply {
+                                // A size cap needs predictable output; CBR overshoots far less than VBR.
+                                if (spec.targetSizeBytes != null) setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+                            }
+                            .build()
+                    )
+                }
+                spec.audioBitrate?.let { setRequestedAudioEncoderSettings(AudioEncoderSettings.Builder().setBitrate(it).build()) }
+            }
+            .build()
+        return if (spec.reencodeAudio) ForceAudioEncoding(factory) else factory
+    }
+
+    /**
+     * Media3 copies an AAC source track untouched unless the encoder factory says audio needs encoding,
+     * and DefaultEncoderFactory never does. A copied track keeps the source bitrate, which breaks size budgets.
+     */
+    private class ForceAudioEncoding(private val delegate: Codec.EncoderFactory) : Codec.EncoderFactory {
+        override fun createForAudioEncoding(format: Format): Codec = delegate.createForAudioEncoding(format)
+        override fun createForVideoEncoding(format: Format): Codec = delegate.createForVideoEncoding(format)
+        override fun audioNeedsEncoding() = true
+        override fun videoNeedsEncoding() = delegate.videoNeedsEncoding()
+    }
+
+    private companion object {
+        const val TAG = "SwissKnife/Media3"
+        const val MAX_SIZE_RETRIES = 2
+    }
 }

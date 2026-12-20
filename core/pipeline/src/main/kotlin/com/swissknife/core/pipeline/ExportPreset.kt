@@ -16,6 +16,8 @@ enum class ExportPreset(
     val videoBitrate: Int,
     /** Hard file-size cap, if the platform has one we design around. */
     val maxSizeBytes: Long? = null,
+    /** Frame-rate cap: 60 fps for the big platforms, 30 where the size budget is tight. */
+    val maxFrameRate: Int = 60,
 ) {
     /** TikTok, Instagram Reels and YouTube Shorts share the same 1080x1920 vertical format. */
     VERTICAL_SHORT("TikTok / Reels / Shorts", AspectRatio.PORTRAIT_9_16, maxResolution = 1080, videoBitrate = 8_000_000),
@@ -26,11 +28,11 @@ enum class ExportPreset(
     X("X", aspect = null, maxResolution = 1080, videoBitrate = 6_000_000, maxSizeBytes = 512_000_000),
 
     /** WhatsApp's long-standing 16 MB video limit; 720p keeps quality sane at that size. */
-    WHATSAPP("WhatsApp", aspect = null, maxResolution = 720, videoBitrate = 2_000_000, maxSizeBytes = 16_000_000);
+    WHATSAPP("WhatsApp", aspect = null, maxResolution = 720, videoBitrate = 2_000_000, maxSizeBytes = 16_000_000, maxFrameRate = 30);
 
     fun steps(): List<Step> = listOfNotNull(
         aspect?.let { Step.Reframe(it, trackSubject = false) },
-        Step.Compress(videoBitrate = videoBitrate, maxResolution = maxResolution, targetSizeBytes = maxSizeBytes),
+        Step.Compress(videoBitrate = videoBitrate, maxResolution = maxResolution, targetSizeBytes = maxSizeBytes, maxFrameRate = maxFrameRate),
         Step.Convert(Container.MP4, videoMime = H264, audioMime = AAC),
     )
 
