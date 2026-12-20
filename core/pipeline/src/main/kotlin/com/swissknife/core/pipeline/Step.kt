@@ -38,23 +38,49 @@ sealed interface Step {
         override val engine get() = EngineKind.MEDIA3
     }
 
-    /** Change aspect ratio; with [trackSubject] the crop window follows the detected subject. */
+    /**
+     * Change aspect ratio by cropping. Centre crop for now; with [trackSubject] the window will
+     * follow the detected subject once :engine:vision tracking lands (roadmap 4).
+     */
     @Serializable @SerialName("reframe")
     data class Reframe(val aspect: AspectRatio, val trackSubject: Boolean = true) : Step {
         override val engine get() = EngineKind.MEDIA3 // tracking analysis is precomputed by :engine:vision
     }
 
-    /** Re-encode at a target video bitrate (bits/s) and optional max height. */
+    /**
+     * Re-encode within limits. All fields optional; when several Compress steps fuse into one pass
+     * the strictest value of each wins.
+     *
+     * @param videoBitrate cap in bits/s
+     * @param maxResolution cap on the frame's SHORT side in pixels (1080 = "1080p" for both 16:9 and 9:16)
+     * @param targetSizeBytes cap on the output file size; the bitrate is derived from the clip duration
+     */
     @Serializable @SerialName("compress")
-    data class Compress(val videoBitrate: Int? = null, val maxHeight: Int? = null) : Step {
+    data class Compress(
+        val videoBitrate: Int? = null,
+        val maxResolution: Int? = null,
+        val targetSizeBytes: Long? = null,
+    ) : Step {
+        init {
+            require(videoBitrate == null || videoBitrate > 0)
+            require(maxResolution == null || maxResolution >= 16)
+            require(targetSizeBytes == null || targetSizeBytes > 0)
+        }
         override val engine get() = EngineKind.MEDIA3
     }
 
-    /** Change container and/or codecs. Null codecs mean "keep" → stream copy is possible. */
+    /**
+     * Change container and/or codecs. Null codecs mean "keep" (stream copy is possible).
+     * Media3 only writes MP4/M4A; other containers need the FFmpeg engine.
+     */
     @Serializable @SerialName("convert")
     data class Convert(val container: Container, val videoMime: String? = null, val audioMime: String? = null) : Step {
-        val isContainerOnly get() = videoMime == null && audioMime == null && container != Container.GIF
-        override val engine get() = if (container == Container.GIF || container == Container.WEBM) EngineKind.FFMPEG else EngineKind.MEDIA3
+        val isContainerOnly get() = videoMime == null && audioMime == null
+        override val engine get() = if (container in MEDIA3_CONTAINERS) EngineKind.MEDIA3 else EngineKind.FFMPEG
+
+        companion object {
+            val MEDIA3_CONTAINERS = setOf(Container.MP4, Container.M4A)
+        }
     }
 
     @Serializable @SerialName("extract_audio")

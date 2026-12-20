@@ -22,7 +22,7 @@ class PlannerTest {
     }
 
     @Test fun `trim only is stream copy`() {
-        val job = Job(input, listOf(Step.Trim(1_000, 4_000), Step.Convert(Container.MKV)))
+        val job = Job(input, listOf(Step.Trim(1_000, 4_000), Step.Convert(Container.MP4)))
         assertTrue(Planner.plan(job).single().streamCopy)
     }
 

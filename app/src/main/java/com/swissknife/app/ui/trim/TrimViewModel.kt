@@ -6,6 +6,8 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.swissknife.app.jobs.JobExecutor
+import android.provider.OpenableColumns
+import com.swissknife.core.pipeline.ExportPreset
 import com.swissknife.core.pipeline.Job
 import com.swissknife.core.pipeline.MediaRef
 import com.swissknife.core.pipeline.Step
@@ -25,7 +27,10 @@ data class TrimUiState(
     val startMs: Long = 0,
     val endMs: Long = 0,
     val progress: Float = 0f,
+    /** Null = keep the original format (plain trim). */
+    val preset: ExportPreset? = null,
     val output: Uri? = null,
+    val outputBytes: Long? = null,
     val error: String? = null,
 ) {
     enum class Phase { LOADING, READY, EXPORTING, DONE, ERROR }
@@ -55,6 +60,8 @@ class TrimViewModel @Inject constructor(
 
     fun setRange(startMs: Long, endMs: Long) = _state.update { it.copy(startMs = startMs, endMs = endMs) }
 
+    fun setPreset(preset: ExportPreset?) = _state.update { it.copy(preset = preset) }
+
     fun export() {
         val ref = input ?: return
         val s = _state.value
@@ -62,11 +69,15 @@ class TrimViewModel @Inject constructor(
         _state.update { it.copy(phase = TrimUiState.Phase.EXPORTING, progress = 0f, error = null) }
         viewModelScope.launch {
             runCatching {
-                executor.run(Job(ref, listOf(Step.Trim(s.startMs, s.endMs))), "trim_${System.currentTimeMillis()}") { p ->
+                // Trim + preset steps go into ONE job; the planner fuses them into a single encode.
+                val steps = listOf(Step.Trim(s.startMs, s.endMs)) + s.preset?.steps().orEmpty()
+                val name = (s.preset?.name?.lowercase() ?: "trim") + "_${System.currentTimeMillis()}"
+                executor.run(Job(ref, steps), name) { p ->
                     _state.update { it.copy(progress = p) }
                 }
             }.onSuccess { uri ->
-                _state.update { it.copy(phase = TrimUiState.Phase.DONE, output = uri, progress = 1f) }
+                val size = withContext(Dispatchers.IO) { sizeOf(uri) }
+                _state.update { it.copy(phase = TrimUiState.Phase.DONE, output = uri, outputBytes = size, progress = 1f) }
             }.onFailure { e ->
                 _state.update { it.copy(phase = TrimUiState.Phase.ERROR, error = e.message ?: e.toString()) }
             }
@@ -74,6 +85,11 @@ class TrimViewModel @Inject constructor(
     }
 
     fun retry() = _state.update { it.copy(phase = TrimUiState.Phase.READY, error = null) }
+
+    private fun sizeOf(uri: Uri): Long? =
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getLong(0) else null
+        }
 
     private fun readDurationMs(uri: Uri): Long = MediaMetadataRetriever().run {
         try {
