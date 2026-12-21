@@ -53,6 +53,26 @@ data class SubjectTrack(
     fun covers(fromUs: Long, toUs: Long) = startUs <= fromUs && toUs <= endUs
 }
 
+/**
+ * Removes detections that flicker: a real face or person shows up in neighbouring samples (5 a
+ * second) at about the same place, while detector noise on HUDs, text or blur appears in one sample
+ * and is gone in the next. A detection is kept only if a sample next to it, in the same shot, has a
+ * detection of the same kind whose centre is within [reach] of its size.
+ */
+object DetectionFilter {
+    fun dropFlickers(track: SubjectTrack, reach: Float = 1.0f): SubjectTrack {
+        val s = track.samples
+        val cuts = track.cutsUs.sorted()
+        fun sameShot(a: Long, b: Long) = cuts.none { it > minOf(a, b) && it <= maxOf(a, b) }
+        fun matches(d: Detection, other: FrameDetections?, t: Long) = other != null && sameShot(t, other.timeUs) &&
+            other.detections.any { o -> o.kind == d.kind && hypot(o.cx - d.cx, o.cy - d.cy) <= reach * max(d.w, o.w) }
+        val kept = s.mapIndexed { i, f ->
+            f.copy(detections = f.detections.filter { d -> matches(d, s.getOrNull(i - 1), f.timeUs) || matches(d, s.getOrNull(i + 1), f.timeUs) })
+        }
+        return track.copy(samples = kept)
+    }
+}
+
 /** Picks the one subject to follow in a frame: faces before people, then the largest / most central, sticking with the previous one. */
 object SubjectPicker {
     /** How much the subject followed so far is favoured over a similar-sized newcomer. */
@@ -124,7 +144,8 @@ object SmartReframe {
             s.copy(detections = s.detections.mapNotNull { d ->
                 val x = (d.cx - b.left.toFloat()) / bw
                 val y = (d.cy - b.top.toFloat()) / bh
-                if (x !in 0f..1f || y !in 0f..1f) null else d.copy(cx = x, cy = y, w = d.w / bw, h = d.h / bh)
+                if (x !in 0f..1f || y !in 0f..1f || (spec.smartFacesOnly && d.kind != SubjectKind.FACE)) null
+                else d.copy(cx = x, cy = y, w = d.w / bw, h = d.h / bh)
             })
         })
         val ww = (spec.crop.widthFraction / b.widthFraction).toFloat().coerceAtMost(1f)
@@ -203,6 +224,11 @@ object CameraPath {
         val lookaheadUs: Long = 600_000,
         /** Final zero-phase smoothing of the path (seconds); softens starts and stops. */
         val smoothTau: Float = 0.12f,
+        /**
+         * Headroom: the window centre sits this fraction of the window height below the face, so the
+         * face lands in the upper part of the frame. No effect when the window is full height.
+         */
+        val headroom: Float = 0.08f,
     )
 
     fun plan(track: SubjectTrack, windowW: Float, windowH: Float, params: Params = Params()): CropPath {
@@ -227,7 +253,7 @@ object CameraPath {
         shots.forEachIndexed { n, shot ->
             val times = shot.map { samples[it].timeUs }
             val tx = targets(times, shot.map { picked[it]?.focusX }, params)
-            val ty = targets(times, shot.map { picked[it]?.focusY }, params)
+            val ty = targets(times, shot.map { picked[it]?.let { d -> d.focusY + params.headroom * windowH } }, params)
             val x = smooth(times, follow(times, tx, windowW, params), params.smoothTau)
             val y = smooth(times, follow(times, ty, windowH, params), params.smoothTau)
             // The first key of a later shot sits at the cut itself, so the jump lands on the shot's first frame.

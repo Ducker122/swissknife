@@ -36,6 +36,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -57,6 +58,7 @@ import com.swissknife.app.ui.cutout.SWATCHES
 import com.swissknife.core.pipeline.AspectRatio
 import com.swissknife.core.pipeline.CutoutBackground
 import com.swissknife.core.pipeline.ReframeMode
+import kotlin.math.roundToInt
 import com.swissknife.core.pipeline.Step
 import java.util.Locale
 
@@ -260,6 +262,16 @@ private fun ReframeFields(step: Step.Reframe, onChange: (Step) -> Unit) {
         ReframeMode.entries.forEach { m ->
             FilterChip(selected = step.mode == m, onClick = { onChange(step.copy(mode = m)) }, label = { Text(m.label) })
         }
+    }
+    if (step.mode == ReframeMode.SMART_ZOOM) {
+        Text("Zoom ${zoomLabel(step.zoom)}", style = MaterialTheme.typography.labelLarge)
+        Slider(
+            value = step.zoom,
+            onValueChange = { onChange(step.copy(zoom = (it * 20).roundToInt() / 20f)) },
+            valueRange = Step.Reframe.MIN_ZOOM..Step.Reframe.MAX_ZOOM,
+            steps = 5,
+        )
+        Text("Smart zoom also punches in on clips that already have this shape.", style = MaterialTheme.typography.bodySmall)
     }
 }
 

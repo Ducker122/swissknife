@@ -62,6 +62,8 @@ data class RenderSpec(
      * these bounds (the frame as it was before the reframe step). Null = a fixed crop.
      */
     val smartBounds: CropRect? = null,
+    /** Smart zoom follows the speaker's face only; people (bodies) are ignored. */
+    val smartFacesOnly: Boolean = false,
     val videoBitrate: Int?,
     val maxFrameRate: Int?,
     /**
@@ -140,6 +142,9 @@ object RenderSpecResolver {
         var removeVideo = false
         var fitTo: Step.Reframe? = null
         var smartBounds: CropRect? = null
+        // Smart zoom crops tighter but keeps the output at the pre-zoom size (it's a punch-in, not a shrink).
+        var zoomFactor = 1.0
+        var facesOnly = false
 
         fun curW() = src.width * crop.widthFraction
         fun curH() = src.height * crop.heightFraction
@@ -159,6 +164,15 @@ object RenderSpecResolver {
                             val bounds = crop
                             crop = reframe(crop, curW(), curH(), step.aspect)
                             smartBounds = bounds.takeIf { crop != bounds } // same aspect: nothing to move
+                        }
+                        ReframeMode.SMART_ZOOM -> {
+                            val bounds = crop
+                            val shaped = reframe(crop, curW(), curH(), step.aspect)
+                            zoomFactor = step.zoom.toDouble().coerceIn(1.0, 2.0)
+                            val m = (1 - 1 / zoomFactor) / 2
+                            crop = shaped.sub(m, m, 1 - m, 1 - m)
+                            smartBounds = bounds
+                            facesOnly = true
                         }
                         ReframeMode.FIT, ReframeMode.FIT_BLUR -> fitTo = step
                     }
@@ -192,8 +206,8 @@ object RenderSpecResolver {
         // Picture size after cropping. In FIT modes the output is a canvas of the target aspect that
         // just contains the picture; then everything is scaled down (never up) so the output's short
         // side fits maxResolution.
-        val w = curW()
-        val h = curH()
+        val w = curW() * zoomFactor
+        val h = curH() * zoomFactor
         val fit = fitTo?.takeIf { !sameAspect(w / h, it.aspect.ratio) }
         val (canvasW, canvasH) = when {
             fit == null -> w to h
@@ -215,6 +229,7 @@ object RenderSpecResolver {
             transformsFrame = !crop.isFull || padding != null || outW != src.width || outH != src.height,
             padding = padding,
             smartBounds = smartBounds,
+            smartFacesOnly = facesOnly,
             videoBitrate = bitrate,
             maxFrameRate = frameRate,
             reencodeAudio = reencodeAudio,

@@ -3,6 +3,7 @@ package com.swissknife.app.reframe
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import com.swissknife.core.pipeline.DetectionFilter
 import com.swissknife.core.pipeline.FrameDetections
 import com.swissknife.core.pipeline.RgbFrame
 import com.swissknife.core.pipeline.ShotCutDetector
@@ -66,18 +67,20 @@ class SmartReframeAnalyzer @Inject constructor(@ApplicationContext private val c
         } finally {
             detector.close()
         }
-        val track = SubjectTrack(startUs, endUs, samples, cuts.cuts.toList())
+        val raw = SubjectTrack(startUs, endUs, samples, cuts.cuts.toList())
+        val track = DetectionFilter.dropFlickers(raw)
+        val dropped = raw.samples.sumOf { it.detections.size } - track.samples.sumOf { it.detections.size }
         synchronized(cache) { cache[key] = track }
 
         val ms = SystemClock.elapsedRealtime() - started
         val seconds = (end - startMs) / 1000.0
-        val faces = samples.count { s -> s.detections.any { it.kind == SubjectKind.FACE } }
-        val people = samples.count { s -> s.detections.isNotEmpty() && s.detections.none { it.kind == SubjectKind.FACE } }
+        val faces = track.samples.count { s -> s.detections.any { it.kind == SubjectKind.FACE } }
+        val people = track.samples.count { s -> s.detections.isNotEmpty() && s.detections.none { it.kind == SubjectKind.FACE } }
         Log.i(
             TAG,
-            "smart analysis: %.1f s for %.1f s of %dx%d video (rot %d) = %.1f s per minute; %d frames, %d samples (%d with faces, %d people only, %d empty), %d cuts; decode %.1f s, to RGB %.1f s, faces %.1f s, people %.1f s (%d runs)".format(
+            "smart analysis: %.1f s for %.1f s of %dx%d video (rot %d) = %.1f s per minute; %d frames, %d samples (%d with faces, %d people only, %d empty), %d cuts, %d flickering detections dropped; decode %.1f s, to RGB %.1f s, faces %.1f s, people %.1f s (%d runs)".format(
                 ms / 1000.0, seconds, stats.width, stats.height, stats.rotation, ms / 1000.0 / seconds * 60,
-                stats.frames, stats.samples, faces, people, samples.size - faces - people, cuts.cuts.size,
+                stats.frames, stats.samples, faces, people, samples.size - faces - people, cuts.cuts.size, dropped,
                 stats.decodeMs / 1000.0, stats.convertMs / 1000.0, detector.faceMs / 1000.0, detector.personMs / 1000.0, detector.personRuns,
             )
         )

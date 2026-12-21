@@ -162,7 +162,7 @@ class Media3Engine(private val context: Context) {
                 val pad = spec.padding
                 videoEffects += when (pad?.mode) {
                     // Exact even output size; aspect already matches the crop, so stretch is distortion-free.
-                    null, ReframeMode.CROP, ReframeMode.SMART -> Presentation.createForWidthAndHeight(
+                    null, ReframeMode.CROP, ReframeMode.SMART, ReframeMode.SMART_ZOOM -> Presentation.createForWidthAndHeight(
                         spec.outputWidth, spec.outputHeight, Presentation.LAYOUT_STRETCH_TO_FIT,
                     )
                     // Scale the whole picture into the frame; Media3 fills the rest with black.

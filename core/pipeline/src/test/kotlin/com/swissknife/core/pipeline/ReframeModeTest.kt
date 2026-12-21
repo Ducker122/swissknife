@@ -45,6 +45,30 @@ class ReframeModeTest {
         assertEquals(0.1, inner.smartBounds!!.left, 1e-6)
     }
 
+    @Test fun `SMART_ZOOM on a vertical clip punches in but keeps the output size`() {
+        val spec = resolve(portrait1080, *ExportPreset.VERTICAL_SHORT.steps(ReframeMode.SMART_ZOOM, zoom = 1.25f).toTypedArray())
+        assertEquals(1080 to 1920, spec.outputWidth to spec.outputHeight)
+        assertEquals(0.8, spec.crop.widthFraction, 1e-6)
+        assertEquals(0.8, spec.crop.heightFraction, 1e-6)
+        assertEquals(CropRect.FULL, spec.smartBounds)
+        assertTrue(spec.transformsFrame)
+    }
+
+    @Test fun `SMART_ZOOM on landscape crops to 9x16 first, then zooms`() {
+        val spec = resolve(landscape1080, *ExportPreset.VERTICAL_SHORT.steps(ReframeMode.SMART_ZOOM, zoom = 1.5f).toTypedArray())
+        val crop = resolve(landscape1080, *vertical(ReframeMode.CROP))
+        assertEquals(crop.outputWidth to crop.outputHeight, spec.outputWidth to spec.outputHeight)
+        assertEquals(crop.crop.widthFraction / 1.5, spec.crop.widthFraction, 1e-6)
+        assertEquals(1 / 1.5, spec.crop.heightFraction, 1e-6)
+    }
+
+    @Test fun `zoom survives a recipe round trip`() {
+        val step = Step.Reframe(AspectRatio.PORTRAIT_9_16, mode = ReframeMode.SMART_ZOOM, zoom = 1.45f)
+        val json = kotlinx.serialization.json.Json.encodeToString(Step.serializer(), step)
+        assertTrue("smart_zoom" in json, json)
+        assertEquals(step, kotlinx.serialization.json.Json.decodeFromString(Step.serializer(), json))
+    }
+
     @Test fun `FIT keeps the whole landscape picture with bars top and bottom`() {
         val spec = resolve(landscape1080, *vertical(ReframeMode.FIT))
         assertTrue(spec.crop.isFull, "nothing is cut off")
@@ -84,7 +108,7 @@ class ReframeModeTest {
     }
 
     @Test fun `matching aspect means no bars in any mode`() {
-        for (mode in ReframeMode.entries) {
+        for (mode in ReframeMode.entries - ReframeMode.SMART_ZOOM) { // smart zoom crops on purpose
             val spec = resolve(portrait1080, *vertical(mode))
             assertNull(spec.padding, "$mode")
             assertTrue(spec.crop.isFull, "$mode")

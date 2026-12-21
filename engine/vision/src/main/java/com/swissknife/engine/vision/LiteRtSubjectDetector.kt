@@ -149,8 +149,16 @@ class LiteRtSubjectDetector(context: Context) : SubjectDetector, Closeable {
         const val PERSON_MODEL = "detect/efficientdet_lite0_int8.tflite"
         private const val S_FACE = DetectionDecoders.BLAZE_SIZE
         private const val S_PERSON = DetectionDecoders.EFFDET_SIZE
-        private const val FACE_MIN_SCORE = 0.5f
-        private const val PERSON_MIN_SCORE = 0.4f
+        /**
+         * Real faces score 0.90-0.96 on test clips; HUDs, text and blurred backdrops in gameplay
+         * reached 0.73 at most. 0.75 separates them (MediaPipe's default of 0.5 lets the noise in).
+         */
+        private const val FACE_MIN_SCORE = 0.75f
+        /**
+         * On a gameplay test clip, real player models scored 0.80-0.93 while first-person hands,
+         * guns and scopes reached 0.50-0.74; 0.7 drops most of the latter.
+         */
+        private const val PERSON_MIN_SCORE = 0.7f
 
         private fun asset(context: Context, name: String): MappedByteBuffer =
             context.assets.openFd(name).use { fd ->

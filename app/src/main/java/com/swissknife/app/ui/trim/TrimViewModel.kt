@@ -43,6 +43,9 @@ data class TrimUiState(
     /** Null = keep the original format (plain trim). */
     val preset: ExportPreset? = null,
     val reframeMode: ReframeMode = ReframeMode.CROP,
+    /** Smart zoom for clips that already have the preset's shape (the reframe switch is disabled then). */
+    val smartZoom: Boolean = false,
+    val zoom: Float = Step.Reframe.DEFAULT_ZOOM,
     val isPro: Boolean = false,
     /** Smart crop: analysis progress, then the planned camera path to preview. */
     val analysisProgress: Float = 0f,
@@ -66,8 +69,19 @@ data class TrimUiState(
     val reframeNote: String?
         get() = preset?.aspect?.takeIf { showReframeChoice && !reframeNeeded }?.let { "Already ${it.width}:${it.height}, no reframe needed" }
 
-    /** Smart crop is chosen and matters: export goes through analysis and preview first. */
-    val smartActive: Boolean get() = reframeNeeded && reframeMode == ReframeMode.SMART
+    /** Smart zoom can be offered: a fixed-shape preset the video already matches. */
+    val zoomAvailable: Boolean get() = showReframeChoice && !reframeNeeded
+
+    /** The mode that goes into the job: the switch when reframing, Smart zoom (or nothing) when the shape matches. */
+    val effectiveMode: ReframeMode
+        get() = when {
+            reframeNeeded -> reframeMode
+            zoomAvailable && smartZoom -> ReframeMode.SMART_ZOOM
+            else -> ReframeMode.CROP
+        }
+
+    /** Smart crop / zoom is chosen and matters: export goes through analysis and preview first. */
+    val smartActive: Boolean get() = showReframeChoice && effectiveMode.tracks
 
     /** Warning when the preset's size cap will force a low bitrate for the selected range. */
     val qualityHint: SizeQualityHint?
@@ -84,6 +98,8 @@ data class SmartPreview(
     val subjectShare: Float,
     val faceShare: Float,
     val cuts: Int,
+    /** Set for Smart zoom. */
+    val zoom: Float? = null,
 )
 
 @HiltViewModel
@@ -122,12 +138,19 @@ class TrimViewModel @Inject constructor(
     fun setPreset(preset: ExportPreset?) = _state.update { it.copy(preset = preset) }
 
     fun setReframeMode(mode: ReframeMode) {
-        if (mode == ReframeMode.SMART && !entitlements.isPro) return
+        if (mode.tracks && !entitlements.isPro) return
         _state.update { it.copy(reframeMode = mode) }
     }
 
+    fun setSmartZoom(on: Boolean) {
+        if (on && !entitlements.isPro) return
+        _state.update { it.copy(smartZoom = on) }
+    }
+
+    fun setZoom(zoom: Float) = _state.update { it.copy(zoom = zoom.coerceIn(Step.Reframe.MIN_ZOOM, Step.Reframe.MAX_ZOOM)) }
+
     // Trim + preset (incl. reframe mode) go into ONE job; the planner fuses them into a single encode.
-    private fun steps(s: TrimUiState) = listOf(Step.Trim(s.startMs, s.endMs)) + s.preset?.steps(s.reframeMode).orEmpty()
+    private fun steps(s: TrimUiState) = listOf(Step.Trim(s.startMs, s.endMs)) + s.preset?.steps(s.effectiveMode, s.zoom).orEmpty()
 
     /** Smart crop: find the subject in the selected range (cached per range), plan the camera path, show the preview. */
     fun analyse() {
@@ -148,9 +171,10 @@ class TrimViewModel @Inject constructor(
                     bounds = spec.smartBounds!!,
                     outputWidth = spec.outputWidth,
                     outputHeight = spec.outputHeight,
-                    subjectShare = track.samples.count { it.detections.isNotEmpty() } / n.toFloat(),
+                    subjectShare = track.samples.count { f -> f.detections.any { !spec.smartFacesOnly || it.kind == com.swissknife.core.pipeline.SubjectKind.FACE } } / n.toFloat(),
                     faceShare = track.samples.count { f -> f.detections.any { it.kind == com.swissknife.core.pipeline.SubjectKind.FACE } } / n.toFloat(),
                     cuts = track.cutsUs.size,
+                    zoom = s.zoom.takeIf { s.effectiveMode == ReframeMode.SMART_ZOOM },
                 )
             }.onSuccess { preview ->
                 _state.update { it.copy(phase = TrimUiState.Phase.PREVIEW, smartPreview = preview, analysisProgress = 1f) }
@@ -200,7 +224,7 @@ class TrimViewModel @Inject constructor(
     /** What this result would save as a recipe: the range (unless it is the whole clip) and the preset. */
     fun recipeSteps(): List<Step> {
         val s = _state.value
-        return Recipes.fromTrim(s.startMs, s.endMs, s.durationMs, s.preset, s.reframeMode)
+        return Recipes.fromTrim(s.startMs, s.endMs, s.durationMs, s.preset, s.effectiveMode, s.zoom)
     }
 
     fun recipeName(): String = Recipes.trimName(recipeSteps(), _state.value.preset)

@@ -28,6 +28,19 @@ class TrimUiStateTest {
         assertFalse("no analysis when nothing needs reframing", s.smartActive)
     }
 
+    @Test fun `smart zoom is offered only when the shape already matches`() {
+        val vertical = state(1080, 1920, ExportPreset.VERTICAL_SHORT).copy(smartZoom = true, zoom = 1.4f)
+        assertTrue(vertical.zoomAvailable)
+        assertEquals(ReframeMode.SMART_ZOOM, vertical.effectiveMode)
+        assertTrue(vertical.smartActive)
+        // Off: nothing to analyse, plain export.
+        assertFalse(vertical.copy(smartZoom = false).smartActive)
+        // Landscape: the four-way switch decides, smart zoom is ignored.
+        val landscape = state(1920, 1080, ExportPreset.VERTICAL_SHORT, ReframeMode.FIT).copy(smartZoom = true)
+        assertFalse(landscape.zoomAvailable)
+        assertEquals(ReframeMode.FIT, landscape.effectiveMode)
+    }
+
     @Test fun `presets that keep the shape have no switch`() {
         assertFalse(state(1920, 1080, ExportPreset.WHATSAPP).showReframeChoice)
         assertFalse(state(1920, 1080, null).showReframeChoice)

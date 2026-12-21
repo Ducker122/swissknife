@@ -27,7 +27,7 @@ val Step.detail: String
     get() = when (this) {
         is Step.Trim -> "${clock(startMs)} – ${clock(endMs)}"
         is Step.Crop -> "%.0f%%–%.0f%% × %.0f%%–%.0f%%".format(Locale.ROOT, left * 100, right * 100, top * 100, bottom * 100)
-        is Step.Reframe -> mode.label
+        is Step.Reframe -> if (mode == ReframeMode.SMART_ZOOM) "${mode.label} ${zoomLabel(zoom)}" else mode.label
         is Step.Compress -> listOfNotNull(
             maxResolution?.let { "up to ${it}p" },
             videoBitrate?.let { String.format(Locale.ROOT, "%.1f Mbps", it / 1_000_000.0) },
@@ -55,12 +55,15 @@ val Recipe.kindLabel: String
 
 val AspectRatio.label get() = "$width:$height"
 
+fun zoomLabel(zoom: Float): String = String.format(Locale.ROOT, "%.2f×", zoom).replace("0×", "×")
+
 val ReframeMode.label
     get() = when (this) {
         ReframeMode.CROP -> "Crop"
         ReframeMode.FIT -> "Fit"
         ReframeMode.FIT_BLUR -> "Fit + blur"
         ReframeMode.SMART -> "Smart crop"
+        ReframeMode.SMART_ZOOM -> "Smart zoom"
     }
 
 val CutoutBackground.label

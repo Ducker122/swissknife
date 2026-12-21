@@ -148,6 +148,86 @@ class SmartReframeTest {
         assertTrue(win.left >= 0.5 - 1e-6 && win.right <= 1 + 1e-6)
     }
 
+    // Smart zoom on a vertical clip at 1.3x: the window is 1/1.3 of the frame both ways.
+    private val zw = 1 / 1.3f
+
+    @Test fun `zoom path ignores small face movement`() {
+        val rnd = Random(7)
+        val path = CameraPath.plan(track(8f) { listOf(face(0.5f + (rnd.nextFloat() - 0.5f) * 0.04f, y = 0.35f + (rnd.nextFloat() - 0.5f) * 0.03f, size = 0.25f)) }, zw, zw)
+        val pts = (0 until 240).map { path.at(it * 33_333L) }
+        assertTrue(pts.maxOf { it.first } - pts.minOf { it.first } < 0.002f)
+        assertTrue(pts.maxOf { it.second } - pts.minOf { it.second } < 0.002f)
+    }
+
+    @Test fun `zoom path keeps the face in the upper part of the frame`() {
+        val path = CameraPath.plan(track(4f) { listOf(face(0.5f, y = 0.4f, size = 0.25f)) }, zw, zw)
+        val (_, cy) = path.at(2_000_000)
+        val faceInWindow = (0.4f - (cy - zw / 2)) / zw // 0 = top of the output, 1 = bottom
+        assertTrue(faceInWindow in 0.35f..0.47f, "face at $faceInWindow of the output height")
+    }
+
+    @Test fun `zoom path follows a speaker who moves, smoothly and on both axes`() {
+        // Walks from left to right and moves down (beyond the dead zone on both axes) over 3 s.
+        val path = CameraPath.plan(track(6f) { t ->
+            val k = (t / 3_000_000f).coerceAtMost(1f)
+            listOf(face(0.3f + 0.4f * k, y = 0.3f + 0.25f * k, size = 0.25f))
+        }, zw, zw)
+        val pts = (0 until 180).map { path.at(it * 33_333L) }
+        assertTrue(pts.zipWithNext().maxOf { (a, b) -> abs(b.first - a.first) } < 0.02f)
+        assertTrue(pts.zipWithNext().all { (a, b) -> b.first >= a.first - 1e-4f }, "no hunting")
+        assertTrue(pts.last().first > pts.first().first + 0.2f, "followed to the right")
+        assertTrue(pts.last().second > pts.first().second, "followed down")
+        // Always inside the frame.
+        pts.forEach { (x, y) -> assertTrue(x in zw / 2 - 1e-4f..1 - zw / 2 + 1e-4f && y in zw / 2 - 1e-4f..1 - zw / 2 + 1e-4f) }
+    }
+
+    @Test fun `zoom with no face stays centred`() {
+        val path = CameraPath.plan(track(4f) { emptyList() }, zw, zw)
+        (0 until 120).forEach { assertEquals(0.5f to 0.5f, path.at(it * 33_333L)) }
+    }
+
+    @Test fun `one-sample detections are dropped, steady ones kept`() {
+        val rnd = Random(11)
+        // A steady face, plus noise: a "face" somewhere random in every third sample only.
+        val t = track(6f) { tt ->
+            val i = (tt / stepUs).toInt()
+            listOfNotNull(face(0.5f, size = 0.15f), if (i % 3 == 0) face(rnd.nextFloat(), rnd.nextFloat(), 0.05f) else null)
+        }
+        val f = DetectionFilter.dropFlickers(t)
+        assertTrue(f.samples.all { s -> s.detections.size == 1 && abs(s.detections[0].cx - 0.5f) < 1e-6 })
+    }
+
+    @Test fun `a face that only flickers in gameplay leaves the crop centred`() {
+        val rnd = Random(12)
+        // Like the HUD false positives: weak hits in scattered places, never twice in a row.
+        val noisy = track(10f) { tt -> if ((tt / stepUs) % 2 == 0L) listOf(face(rnd.nextFloat(), rnd.nextFloat(), 0.08f)) else emptyList() }
+        val path = CameraPath.plan(DetectionFilter.dropFlickers(noisy), zw, zw)
+        (0 until 300).forEach { assertEquals(0.5f to 0.5f, path.at(it * 33_333L)) }
+    }
+
+    @Test fun `a face seen in only the first sample of a shot is kept if it is there in the next`() {
+        val cut = 2_000_000L
+        val t = track(4f, cuts = listOf(cut)) { tt -> if (tt >= cut) listOf(face(0.7f)) else listOf(face(0.2f)) }
+        val f = DetectionFilter.dropFlickers(t)
+        assertTrue(f.samples.all { it.detections.size == 1 })
+        // But a match across a cut doesn't count: one sample at the end of a shot, gone after the cut.
+        val lonely = track(4f, cuts = listOf(cut)) { tt -> if (tt == cut - stepUs || tt == cut) listOf(face(0.5f)) else emptyList() }
+        assertTrue(DetectionFilter.dropFlickers(lonely).samples.all { it.detections.isEmpty() })
+    }
+
+    @Test fun `smart zoom ignores people, smart crop follows them`() {
+        val person = Detection(0.75f, 0.5f, 0.2f, 0.6f, 0.9f, SubjectKind.PERSON)
+        val t = track(4f) { listOf(person) }
+        fun spec(mode: ReframeMode, w: Int, h: Int) = RenderSpecResolver.resolve(
+            Planner.plan(Job(MediaRef("content://v", "video/mp4"), ExportPreset.VERTICAL_SHORT.steps(mode))).single(),
+            SourceInfo(w, h, 4_000),
+        )
+        val zoom = SmartReframe.path(t, spec(ReframeMode.SMART_ZOOM, 1080, 1920))!!
+        assertEquals(0.5f, zoom.at(2_000_000).first, 1e-4f)
+        val crop = SmartReframe.path(t, spec(ReframeMode.SMART, 1920, 1080))!!
+        assertTrue(crop.at(2_000_000).first > 0.6f)
+    }
+
     @Test fun `crop path holds until a cut and interpolates smoothly within a shot`() {
         val path = CropPath(
             listOf(PathKey(0, 0.3f, 0.5f), PathKey(1_000_000, 0.4f, 0.5f), PathKey(2_000_000, 0.7f, 0.5f, cut = true), PathKey(3_000_000, 0.7f, 0.5f)),

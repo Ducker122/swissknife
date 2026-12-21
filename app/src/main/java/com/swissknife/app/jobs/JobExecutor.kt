@@ -43,7 +43,7 @@ class JobExecutor @Inject constructor(
                 when (pass.engine) {
                     EngineKind.MEDIA3 -> {
                         // Smart crop needs the subject analysis; the Trim preview usually ran it already (cached).
-                        val smart = pass.steps.any { it is Step.Reframe && it.mode == ReframeMode.SMART }
+                        val smart = pass.steps.any { it is Step.Reframe && it.mode.tracks }
                         val range = Planner.effectiveTrim(pass.steps)
                         val cached = if (smart) analyzer.cached(input, range?.startMs ?: 0, range?.endMs ?: -1) else null
                         val share = if (smart && cached == null) 0.5f else 0f
@@ -71,8 +71,8 @@ class JobExecutor @Inject constructor(
 
     private suspend fun probeMs(uri: String) = MediaProbe.probe(context, uri).durationMs
 
-    /** Without Pro a smart crop (e.g. in a shared recipe) runs as a plain centred crop. */
+    /** Without Pro a smart crop or smart zoom (e.g. in a shared recipe) runs as a plain centred crop, no zoom. */
     private fun Job.withoutSmartCrop() = copy(steps = steps.map { s ->
-        if (s is Step.Reframe && s.mode == ReframeMode.SMART) s.copy(mode = ReframeMode.CROP) else s
+        if (s is Step.Reframe && s.mode.tracks) s.copy(mode = ReframeMode.CROP) else s
     })
 }

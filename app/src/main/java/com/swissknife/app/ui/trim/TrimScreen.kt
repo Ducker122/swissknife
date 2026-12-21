@@ -13,6 +13,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.ui.Alignment
+import com.swissknife.app.ui.recipes.zoomLabel
+import com.swissknife.core.pipeline.Step
+import kotlin.math.roundToInt
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.SegmentedButton
@@ -71,12 +77,14 @@ fun TrimScreen(args: ToolArgs, onBack: () -> Unit, onDone: () -> Unit, onManageR
                     if (state.durationMs > 0) OutlinedButton(onClick = vm::retry) { Text("Back to editing") }
                 }
                 Phase.PREVIEW -> state.smartPreview?.let { p ->
-                    Text("Smart crop preview", style = MaterialTheme.typography.titleSmall)
+                    Text(if (p.zoom != null) "Smart zoom preview" else "Smart crop preview", style = MaterialTheme.typography.titleSmall)
                     SmartCropPreview(args.input.uri, state.startMs, state.endMs, p)
                     Text(
                         buildString {
                             append(
                                 when {
+                                    p.zoom != null && p.subjectShare == 0f -> "No face found, so it stays centred at ${zoomLabel(p.zoom)}."
+                                    p.zoom != null -> "Following the face at ${zoomLabel(p.zoom)} (found in %.0f%% of the clip).".format(p.subjectShare * 100)
                                     p.subjectShare == 0f -> "No face or person found, so the crop stays centred."
                                     p.faceShare >= p.subjectShare * 0.5f -> "Following faces (found in %.0f%% of the clip).".format(p.faceShare * 100)
                                     else -> "Following people (found in %.0f%% of the clip).".format(p.subjectShare * 100)
@@ -126,7 +134,7 @@ fun TrimScreen(args: ToolArgs, onBack: () -> Unit, onDone: () -> Unit, onManageR
                     state.preset?.let { Text(it.summary, style = MaterialTheme.typography.bodySmall) }
                     if (state.showReframeChoice) {
                         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                            val modes = ReframeMode.entries
+                            val modes = ReframeMode.entries.filter { it != ReframeMode.SMART_ZOOM }
                             modes.forEachIndexed { i, mode ->
                                 SegmentedButton(
                                     selected = state.reframeMode == mode,
@@ -137,6 +145,29 @@ fun TrimScreen(args: ToolArgs, onBack: () -> Unit, onDone: () -> Unit, onManageR
                             }
                         }
                         state.reframeNote?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        if (state.zoomAvailable) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(if (state.isPro) "Smart zoom" else "Smart zoom (Pro)")
+                                    Text("Gentle punch-in that follows the speaker's face", style = MaterialTheme.typography.bodySmall)
+                                }
+                                Switch(
+                                    checked = state.smartZoom,
+                                    onCheckedChange = vm::setSmartZoom,
+                                    enabled = state.phase == Phase.READY && state.isPro,
+                                )
+                            }
+                            if (state.smartZoom) {
+                                Text("Zoom ${zoomLabel(state.zoom)}", style = MaterialTheme.typography.bodySmall)
+                                Slider(
+                                    value = state.zoom,
+                                    onValueChange = { vm.setZoom((it * 20).roundToInt() / 20f) },
+                                    valueRange = Step.Reframe.MIN_ZOOM..Step.Reframe.MAX_ZOOM,
+                                    steps = 5,
+                                    enabled = state.phase == Phase.READY,
+                                )
+                            }
+                        }
                         if (state.reframeNeeded && state.reframeMode == ReframeMode.SMART) {
                             Text(
                                 "Follows faces (or people when there's no face) and jumps with the video's own cuts. " +
@@ -214,4 +245,5 @@ private val ReframeMode.label: String
         ReframeMode.FIT -> "Fit"
         ReframeMode.FIT_BLUR -> "Fit + blur"
         ReframeMode.SMART -> "Smart"
+        ReframeMode.SMART_ZOOM -> "Smart zoom"
     }

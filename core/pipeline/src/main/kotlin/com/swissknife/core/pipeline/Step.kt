@@ -30,10 +30,20 @@ enum class ReframeMode {
      * Crop that follows the subject (faces, else people) over time, with a calm camera path and
      * jumps at shot cuts. Needs an analysis pass before export (Pro).
      */
-    @SerialName("smart") SMART;
+    @SerialName("smart") SMART,
+
+    /**
+     * Crop to the shape (if needed), then punch in by [Step.Reframe.zoom] and follow the speaker's
+     * face with the same camera path as [SMART]; centred at that zoom when there is no face. Meant
+     * for videos that already have the right shape (Pro).
+     */
+    @SerialName("smart_zoom") SMART_ZOOM;
 
     /** Modes that fill the frame by cropping (static or moving). */
-    val crops get() = this == CROP || this == SMART
+    val crops get() = this == CROP || this == SMART || this == SMART_ZOOM
+
+    /** Modes whose crop moves over time and need the subject analysis. */
+    val tracks get() = this == SMART || this == SMART_ZOOM
 }
 
 /** What goes behind a cut-out subject. */
@@ -80,7 +90,15 @@ sealed interface Step {
         val aspect: AspectRatio,
         val trackSubject: Boolean = true,
         val mode: ReframeMode = ReframeMode.CROP,
+        /** Punch-in for [ReframeMode.SMART_ZOOM] (ignored by other modes). */
+        val zoom: Float = DEFAULT_ZOOM,
     ) : Step {
+        companion object {
+            const val DEFAULT_ZOOM = 1.3f
+            const val MIN_ZOOM = 1.2f
+            const val MAX_ZOOM = 1.5f
+        }
+
         override val engine get() = EngineKind.MEDIA3 // tracking analysis is precomputed by :engine:vision
     }
 
