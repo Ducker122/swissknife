@@ -78,6 +78,20 @@ fun TrimScreen(args: ToolArgs, onBack: () -> Unit, onDone: () -> Unit, onManageR
                     Text(state.error ?: "Something went wrong", color = MaterialTheme.colorScheme.error)
                     if (state.durationMs > 0) OutlinedButton(onClick = vm::retry) { Text("Back to editing") }
                 }
+                Phase.LAYOUT -> state.source?.let { src ->
+                    GamingLayoutEditor(
+                        source = src,
+                        layout = state.layoutDraft ?: com.swissknife.core.pipeline.GamingLayout(),
+                        frame = state.layoutFrame,
+                        frameMs = state.layoutFrameMs,
+                        startMs = state.startMs,
+                        endMs = state.endMs,
+                        onLayout = vm::setLayoutDraft,
+                        onFrame = vm::setLayoutFrame,
+                        onApply = vm::applyLayout,
+                        onCancel = vm::cancelLayout,
+                    )
+                }
                 Phase.PREVIEW -> state.smartPreview?.takeIf { it.lowConfidence }?.let { p ->
                     Text("Smart crop", style = MaterialTheme.typography.titleSmall)
                     Text(
@@ -90,7 +104,10 @@ fun TrimScreen(args: ToolArgs, onBack: () -> Unit, onDone: () -> Unit, onManageR
                             .format(SubjectConfidence.MIN_STEADY_SHARE * 100),
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    Button(onClick = { vm.useInstead(ReframeMode.CROP) }, modifier = Modifier.fillMaxWidth()) { Text("Use centre crop") }
+                    if (state.isPro) {
+                        Button(onClick = vm::openLayout, modifier = Modifier.fillMaxWidth()) { Text("Use Gaming layout") }
+                    }
+                    OutlinedButton(onClick = { vm.useInstead(ReframeMode.CROP) }, modifier = Modifier.fillMaxWidth()) { Text("Use centre crop") }
                     OutlinedButton(onClick = { vm.useInstead(ReframeMode.FIT_BLUR) }, modifier = Modifier.fillMaxWidth()) { Text("Use Fit + blur") }
                     TextButton(onClick = vm::previewAnyway, modifier = Modifier.fillMaxWidth()) { Text("Preview Smart crop anyway") }
                     TextButton(onClick = vm::backToEditing, modifier = Modifier.fillMaxWidth()) { Text("Back to settings") }
@@ -152,7 +169,7 @@ fun TrimScreen(args: ToolArgs, onBack: () -> Unit, onDone: () -> Unit, onManageR
                     state.preset?.let { Text(it.summary, style = MaterialTheme.typography.bodySmall) }
                     if (state.showReframeChoice) {
                         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                            val modes = ReframeMode.entries.filter { it != ReframeMode.SMART_ZOOM }
+                            val modes = ReframeMode.entries.filter { it != ReframeMode.SMART_ZOOM && it != ReframeMode.GAMING }
                             modes.forEachIndexed { i, mode ->
                                 SegmentedButton(
                                     selected = state.reframeMode == mode,
@@ -184,6 +201,24 @@ fun TrimScreen(args: ToolArgs, onBack: () -> Unit, onDone: () -> Unit, onManageR
                                     steps = 5,
                                     enabled = state.phase == Phase.READY,
                                 )
+                            }
+                        }
+                        if (state.gamingAvailable) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(if (state.isPro) "Gaming layout" else "Gaming layout (Pro)")
+                                    Text(
+                                        state.gaming?.takeIf { state.reframeMode == ReframeMode.GAMING }?.summary
+                                            ?: "Facecam on top, split regions, or a centre crop",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                if (state.reframeMode == ReframeMode.GAMING) {
+                                    TextButton(onClick = vm::removeLayout, enabled = state.phase == Phase.READY) { Text("Remove") }
+                                }
+                                OutlinedButton(onClick = vm::openLayout, enabled = state.phase == Phase.READY && state.isPro) {
+                                    Text(if (state.reframeMode == ReframeMode.GAMING) "Edit" else "Set up")
+                                }
                             }
                         }
                         if (state.reframeNeeded && state.reframeMode == ReframeMode.SMART) {
@@ -264,4 +299,5 @@ private val ReframeMode.label: String
         ReframeMode.FIT_BLUR -> "Fit + blur"
         ReframeMode.SMART -> "Smart"
         ReframeMode.SMART_ZOOM -> "Smart zoom"
+        ReframeMode.GAMING -> "Gaming"
     }

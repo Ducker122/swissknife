@@ -37,7 +37,13 @@ enum class ReframeMode {
      * face with the same camera path as [SMART]; centred at that zoom when there is no face. Meant
      * for videos that already have the right shape (Pro).
      */
-    @SerialName("smart_zoom") SMART_ZOOM;
+    @SerialName("smart_zoom") SMART_ZOOM,
+
+    /**
+     * Gaming layout for 9:16: centre crop, fit + blur, two picked regions stacked, or a facecam box
+     * on top of the gameplay. Settings live in [Step.Reframe.layout] (Pro).
+     */
+    @SerialName("gaming") GAMING;
 
     /** Modes that fill the frame by cropping (static or moving). */
     val crops get() = this == CROP || this == SMART || this == SMART_ZOOM
@@ -92,6 +98,8 @@ sealed interface Step {
         val mode: ReframeMode = ReframeMode.CROP,
         /** Punch-in for [ReframeMode.SMART_ZOOM] (ignored by other modes). */
         val zoom: Float = DEFAULT_ZOOM,
+        /** Layout for [ReframeMode.GAMING] (ignored by other modes); null = centre crop. */
+        val layout: GamingLayout? = null,
     ) : Step {
         companion object {
             const val DEFAULT_ZOOM = 1.3f

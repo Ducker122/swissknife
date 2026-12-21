@@ -82,8 +82,8 @@ class JobExecutor @Inject constructor(
 
     private suspend fun probeMs(uri: String) = MediaProbe.probe(context, uri).durationMs
 
-    /** Without Pro a smart crop or smart zoom (e.g. in a shared recipe) runs as a plain centred crop, no zoom. */
+    /** Without Pro a smart crop, smart zoom or gaming layout (e.g. in a shared recipe) runs as a plain centred crop. */
     private fun Job.withoutSmartCrop() = copy(steps = steps.map { s ->
-        if (s is Step.Reframe && s.mode.tracks) s.copy(mode = ReframeMode.CROP) else s
+        if (s is Step.Reframe && (s.mode.tracks || s.mode == ReframeMode.GAMING)) s.copy(mode = ReframeMode.CROP, layout = null) else s
     })
 }

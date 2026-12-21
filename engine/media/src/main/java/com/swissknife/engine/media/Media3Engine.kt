@@ -146,7 +146,11 @@ class Media3Engine(private val context: Context) {
             val videoEffects = mutableListOf<Effect>()
             // Drop frames first so crop/scale run on fewer frames (90-120 fps screen recordings -> cap).
             spec.maxFrameRate?.let { videoEffects += FrameDropEffect.createDefaultFrameDropEffect(it.toFloat()) }
-            if (spec.transformsFrame) {
+            val stack = spec.stack
+            if (stack != null) {
+                // Gaming layout: all regions drawn into the output in one effect.
+                videoEffects += RegionStackEffect(spec.outputWidth, spec.outputHeight, stack)
+            } else if (spec.transformsFrame) {
                 val c = spec.crop
                 if (smartCrop != null) {
                     videoEffects += smartCrop // moving window, same size as the static crop
@@ -162,7 +166,7 @@ class Media3Engine(private val context: Context) {
                 val pad = spec.padding
                 videoEffects += when (pad?.mode) {
                     // Exact even output size; aspect already matches the crop, so stretch is distortion-free.
-                    null, ReframeMode.CROP, ReframeMode.SMART, ReframeMode.SMART_ZOOM -> Presentation.createForWidthAndHeight(
+                    null, ReframeMode.CROP, ReframeMode.SMART, ReframeMode.SMART_ZOOM, ReframeMode.GAMING -> Presentation.createForWidthAndHeight(
                         spec.outputWidth, spec.outputHeight, Presentation.LAYOUT_STRETCH_TO_FIT,
                     )
                     // Scale the whole picture into the frame; Media3 fills the rest with black.

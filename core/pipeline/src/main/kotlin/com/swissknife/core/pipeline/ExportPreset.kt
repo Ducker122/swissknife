@@ -31,8 +31,14 @@ enum class ExportPreset(
     WHATSAPP("WhatsApp", aspect = null, maxResolution = 720, videoBitrate = 2_000_000, maxSizeBytes = 16_000_000, maxFrameRate = 30);
 
     /** @param reframeMode how to handle a source whose aspect differs from [aspect] (ignored if null). */
-    fun steps(reframeMode: ReframeMode = ReframeMode.CROP, zoom: Float = Step.Reframe.DEFAULT_ZOOM): List<Step> = listOfNotNull(
-        aspect?.let { Step.Reframe(it, trackSubject = false, mode = reframeMode, zoom = zoom) },
+    fun steps(
+        reframeMode: ReframeMode = ReframeMode.CROP,
+        zoom: Float = Step.Reframe.DEFAULT_ZOOM,
+        layout: GamingLayout? = null,
+    ): List<Step> = listOfNotNull(
+        aspect?.let {
+            Step.Reframe(it, trackSubject = false, mode = reframeMode, zoom = zoom, layout = layout.takeIf { reframeMode == ReframeMode.GAMING })
+        },
         Step.Compress(videoBitrate = videoBitrate, maxResolution = maxResolution, targetSizeBytes = maxSizeBytes, maxFrameRate = maxFrameRate),
         Step.Convert(Container.MP4, videoMime = H264, audioMime = AAC),
     )

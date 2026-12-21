@@ -41,6 +41,14 @@ class TrimUiStateTest {
         assertEquals(ReframeMode.FIT, landscape.effectiveMode)
     }
 
+    @Test fun `gaming layout is offered for landscape into 9x16 only`() {
+        assertTrue(state(1920, 1080, ExportPreset.VERTICAL_SHORT).gamingAvailable)
+        assertFalse(state(1080, 1920, ExportPreset.VERTICAL_SHORT).gamingAvailable)
+        assertFalse(state(1080, 1920, ExportPreset.YOUTUBE).gamingAvailable)
+        // Not a smart mode: no analysis before export.
+        assertFalse(state(1920, 1080, ExportPreset.VERTICAL_SHORT, ReframeMode.GAMING).smartActive)
+    }
+
     @Test fun `presets that keep the shape have no switch`() {
         assertFalse(state(1920, 1080, ExportPreset.WHATSAPP).showReframeChoice)
         assertFalse(state(1920, 1080, null).showReframeChoice)

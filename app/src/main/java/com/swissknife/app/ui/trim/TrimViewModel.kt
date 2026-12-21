@@ -1,6 +1,8 @@
 package com.swissknife.app.ui.trim
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.viewModelScope
@@ -9,6 +11,7 @@ import com.swissknife.app.jobs.JobExecutor
 import com.swissknife.app.reframe.SmartReframeAnalyzer
 import com.swissknife.core.pipeline.CropPath
 import com.swissknife.core.pipeline.CropRect
+import com.swissknife.core.pipeline.GamingLayout
 import com.swissknife.core.pipeline.Planner
 import com.swissknife.core.pipeline.SmartReframe
 import com.swissknife.core.pipeline.SubjectConfidence
@@ -27,6 +30,7 @@ import com.swissknife.engine.media.MediaProbe
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job as CoroutineJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -51,11 +55,17 @@ data class TrimUiState(
     /** Smart crop: analysis progress, then the planned camera path to preview. */
     val analysisProgress: Float = 0f,
     val smartPreview: SmartPreview? = null,
+    /** Gaming layout in use (reframeMode GAMING); kept while switching modes so it can be picked again. */
+    val gaming: GamingLayout? = null,
+    /** Layout editor: the layout being edited, the paused frame it is edited on, and that frame's time. */
+    val layoutDraft: GamingLayout? = null,
+    val layoutFrame: Bitmap? = null,
+    val layoutFrameMs: Long = 0,
     val output: Uri? = null,
     val outputBytes: Long? = null,
     val error: String? = null,
 ) {
-    enum class Phase { LOADING, READY, ANALYSING, PREVIEW, EXPORTING, DONE, ERROR }
+    enum class Phase { LOADING, READY, ANALYSING, PREVIEW, LAYOUT, EXPORTING, DONE, ERROR }
 
     val durationMs get() = source?.durationMs ?: 0
 
@@ -69,6 +79,9 @@ data class TrimUiState(
     /** Shown under a disabled switch: the video already has the preset's shape. */
     val reframeNote: String?
         get() = preset?.aspect?.takeIf { showReframeChoice && !reframeNeeded }?.let { "Already ${it.width}:${it.height}, no reframe needed" }
+
+    /** Gaming layout can be offered: a 9:16 preset on a video of another shape. */
+    val gamingAvailable: Boolean get() = reframeNeeded && preset?.aspect == com.swissknife.core.pipeline.AspectRatio.PORTRAIT_9_16
 
     /** Smart zoom can be offered: a fixed-shape preset the video already matches. */
     val zoomAvailable: Boolean get() = showReframeChoice && !reframeNeeded
@@ -155,7 +168,53 @@ class TrimViewModel @Inject constructor(
     fun setZoom(zoom: Float) = _state.update { it.copy(zoom = zoom.coerceIn(Step.Reframe.MIN_ZOOM, Step.Reframe.MAX_ZOOM)) }
 
     // Trim + preset (incl. reframe mode) go into ONE job; the planner fuses them into a single encode.
-    private fun steps(s: TrimUiState) = listOf(Step.Trim(s.startMs, s.endMs)) + s.preset?.steps(s.effectiveMode, s.zoom).orEmpty()
+    private fun steps(s: TrimUiState) = listOf(Step.Trim(s.startMs, s.endMs)) + s.preset?.steps(s.effectiveMode, s.zoom, s.gaming).orEmpty()
+
+    private var frameLoad: CoroutineJob? = null
+
+    /** Opens the Gaming layout editor on a paused frame of the selected range (Pro). */
+    fun openLayout() {
+        if (!entitlements.isPro || _state.value.source == null) return
+        val s = _state.value
+        val at = s.layoutFrameMs.takeIf { it in s.startMs..s.endMs } ?: ((s.startMs + s.endMs) / 2)
+        _state.update { it.copy(phase = TrimUiState.Phase.LAYOUT, layoutDraft = it.gaming ?: GamingLayout(), smartPreview = null) }
+        setLayoutFrame(at)
+    }
+
+    fun setLayoutDraft(layout: GamingLayout) = _state.update { it.copy(layoutDraft = layout) }
+
+    /** Shows the frame at [ms] in the editor (decoded off the main thread; the latest request wins). */
+    fun setLayoutFrame(ms: Long) {
+        val ref = input ?: return
+        _state.update { it.copy(layoutFrameMs = ms) }
+        frameLoad?.cancel()
+        frameLoad = viewModelScope.launch {
+            delay(60)
+            val bmp = withContext(Dispatchers.IO) { frameAt(ref.uri, ms) }
+            if (bmp != null) _state.update { it.copy(layoutFrame = bmp) }
+        }
+    }
+
+    fun applyLayout() = _state.update {
+        it.copy(phase = TrimUiState.Phase.READY, gaming = it.layoutDraft, reframeMode = ReframeMode.GAMING, layoutDraft = null)
+    }
+
+    fun cancelLayout() = _state.update { it.copy(phase = TrimUiState.Phase.READY, layoutDraft = null) }
+
+    fun removeLayout() = _state.update { it.copy(gaming = null, reframeMode = ReframeMode.CROP) }
+
+    /** A frame in display orientation (MediaMetadataRetriever applies the rotation), at most 1280 px. */
+    private fun frameAt(uri: String, ms: Long): Bitmap? {
+        val r = MediaMetadataRetriever()
+        return try {
+            r.setDataSource(context, Uri.parse(uri))
+            r.getScaledFrameAtTime(ms * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 1280, 1280)
+        } catch (e: Exception) {
+            null
+        } finally {
+            r.release()
+        }
+    }
 
     /** Smart crop: find the subject in the selected range (cached per range), plan the camera path, show the preview. */
     fun analyse() {
@@ -242,7 +301,7 @@ class TrimViewModel @Inject constructor(
     /** What this result would save as a recipe: the range (unless it is the whole clip) and the preset. */
     fun recipeSteps(): List<Step> {
         val s = _state.value
-        return Recipes.fromTrim(s.startMs, s.endMs, s.durationMs, s.preset, s.effectiveMode, s.zoom)
+        return Recipes.fromTrim(s.startMs, s.endMs, s.durationMs, s.preset, s.effectiveMode, s.zoom, s.gaming)
     }
 
     fun recipeName(): String = Recipes.trimName(recipeSteps(), _state.value.preset)

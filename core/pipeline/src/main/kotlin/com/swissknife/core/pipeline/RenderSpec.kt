@@ -64,6 +64,11 @@ data class RenderSpec(
     val smartBounds: CropRect? = null,
     /** Smart zoom follows the speaker's face only; people (bodies) are ignored. */
     val smartFacesOnly: Boolean = false,
+    /**
+     * Gaming layout with stacked regions: each slot's source region (fractions of the full source)
+     * is drawn into its part of the output. [crop] is then unused (full frame).
+     */
+    val stack: List<Slot>? = null,
     val videoBitrate: Int?,
     val maxFrameRate: Int?,
     /**
@@ -145,6 +150,9 @@ object RenderSpecResolver {
         // Smart zoom crops tighter but keeps the output at the pre-zoom size (it's a punch-in, not a shrink).
         var zoomFactor = 1.0
         var facesOnly = false
+        var stackLayout: GamingLayout? = null
+        var stackBounds = CropRect.FULL
+        var stackAspect: AspectRatio? = null
 
         fun curW() = src.width * crop.widthFraction
         fun curH() = src.height * crop.heightFraction
@@ -153,11 +161,11 @@ object RenderSpecResolver {
             when (step) {
                 is Step.Trim -> Unit // folded into clip above
                 is Step.Crop -> {
-                    require(fitTo == null) { FIT_LAST }
+                    require(fitTo == null && stackLayout == null) { FIT_LAST }
                     crop = crop.sub(step.left.toDouble(), step.top.toDouble(), step.right.toDouble(), step.bottom.toDouble())
                 }
                 is Step.Reframe -> {
-                    require(fitTo == null) { FIT_LAST }
+                    require(fitTo == null && stackLayout == null) { FIT_LAST }
                     when (step.mode) {
                         ReframeMode.CROP -> crop = reframe(crop, curW(), curH(), step.aspect)
                         ReframeMode.SMART -> {
@@ -175,6 +183,16 @@ object RenderSpecResolver {
                             facesOnly = true
                         }
                         ReframeMode.FIT, ReframeMode.FIT_BLUR -> fitTo = step
+                        ReframeMode.GAMING -> {
+                            val layout = step.layout ?: GamingLayout()
+                            when {
+                                // Already the target shape: a layout has nothing to rearrange.
+                                sameAspect(curW() / curH(), step.aspect.ratio) -> Unit
+                                layout.stacks -> { stackLayout = layout; stackBounds = crop; stackAspect = step.aspect }
+                                layout.fill == GameplayFill.FIT_BLUR -> fitTo = step.copy(mode = ReframeMode.FIT_BLUR)
+                                else -> crop = reframe(crop, curW(), curH(), step.aspect)
+                            }
+                        }
                     }
                 }
                 is Step.Compress -> {
@@ -210,6 +228,8 @@ object RenderSpecResolver {
         val h = curH() * zoomFactor
         val fit = fitTo?.takeIf { !sameAspect(w / h, it.aspect.ratio) }
         val (canvasW, canvasH) = when {
+            // Stacked layout: a canvas of the target shape whose short side is the picture's short side.
+            stackAspect != null -> stackAspect!!.ratio.let { a -> if (a < 1) min(w, h) to min(w, h) / a else min(w, h) * a to min(w, h) }
             fit == null -> w to h
             w / h > fit.aspect.ratio -> w to w / fit.aspect.ratio // wider: bars top and bottom
             else -> h * fit.aspect.ratio to h                     // taller: bars left and right
@@ -221,15 +241,23 @@ object RenderSpecResolver {
             Padding(it.mode, contentWidth = min(outW, (w * scale).roundToInt()), contentHeight = min(outH, (h * scale).roundToInt()))
         }
 
+        val stack = stackLayout?.let { layout ->
+            GamingGeometry.slots(layout, w, h, outW, outH).map { s ->
+                val r = s.source
+                Slot(stackBounds.sub(r.left, r.top, r.right, r.bottom), s.target)
+            }
+        }
+
         return RenderSpec(
             clip = clip,
-            crop = crop,
+            crop = if (stack != null) CropRect.FULL else crop,
             outputWidth = outW,
             outputHeight = outH,
-            transformsFrame = !crop.isFull || padding != null || outW != src.width || outH != src.height,
+            transformsFrame = stack != null || !crop.isFull || padding != null || outW != src.width || outH != src.height,
             padding = padding,
             smartBounds = smartBounds,
             smartFacesOnly = facesOnly,
+            stack = stack,
             videoBitrate = bitrate,
             maxFrameRate = frameRate,
             reencodeAudio = reencodeAudio,

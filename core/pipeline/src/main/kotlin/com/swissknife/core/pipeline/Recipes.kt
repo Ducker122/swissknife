@@ -17,10 +17,11 @@ object Recipes {
         preset: ExportPreset?,
         reframeMode: ReframeMode,
         zoom: Float = Step.Reframe.DEFAULT_ZOOM,
+        layout: GamingLayout? = null,
     ): List<Step> = buildList {
         val whole = startMs <= WHOLE_CLIP_TOLERANCE_MS && endMs >= durationMs - WHOLE_CLIP_TOLERANCE_MS
         if (!whole) add(Step.Trim(startMs, endMs))
-        preset?.let { addAll(it.steps(reframeMode, zoom)) }
+        preset?.let { addAll(it.steps(reframeMode, zoom, layout)) }
     }
 
     fun trimName(steps: List<Step>, preset: ExportPreset?): String =

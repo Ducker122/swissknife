@@ -263,6 +263,13 @@ private fun ReframeFields(step: Step.Reframe, onChange: (Step) -> Unit) {
             FilterChip(selected = step.mode == m, onClick = { onChange(step.copy(mode = m)) }, label = { Text(m.label) })
         }
     }
+    if (step.mode == ReframeMode.GAMING) {
+        Text("Layout: ${(step.layout ?: com.swissknife.core.pipeline.GamingLayout()).summary}", style = MaterialTheme.typography.labelLarge)
+        Text(
+            "The facecam and region boxes are set on a video frame: use Gaming layout on the Trim screen and save the result as a recipe.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
     if (step.mode == ReframeMode.SMART_ZOOM) {
         Text("Zoom ${zoomLabel(step.zoom)}", style = MaterialTheme.typography.labelLarge)
         Slider(
