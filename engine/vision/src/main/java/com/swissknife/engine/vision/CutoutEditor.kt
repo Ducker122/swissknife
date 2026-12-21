@@ -35,6 +35,16 @@ class CutoutEditor(val width: Int, val height: Int) {
         current = null
     }
 
+    /** Drops the stroke in progress (a second finger turned the gesture into a zoom). */
+    @Synchronized fun cancel(): Boolean {
+        val had = current != null
+        current = null
+        return had
+    }
+
+    /** Finished strokes and the one in progress, read together. */
+    @Synchronized fun snapshot(): Pair<List<Stroke>, Stroke?> = finished.toList() to current
+
     @Synchronized fun undo(): Boolean {
         if (finished.isEmpty()) return false
         finished.removeAt(finished.lastIndex)

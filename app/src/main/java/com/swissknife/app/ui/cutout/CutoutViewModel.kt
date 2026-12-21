@@ -1,6 +1,10 @@
 package com.swissknife.app.ui.cutout
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
 import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
@@ -20,6 +24,8 @@ import com.swissknife.engine.vision.BrushMode
 import com.swissknife.engine.vision.Compositor
 import com.swissknife.engine.vision.CutoutEditor
 import com.swissknife.engine.vision.MaskOps
+import com.swissknife.engine.vision.Region
+import com.swissknife.engine.vision.RegionLayer
 import com.swissknife.engine.vision.Segmentation
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -55,6 +61,10 @@ data class CutoutUi(
     val brushMode: BrushMode = BrushMode.ERASE,
     val brushSize: Float = 0.04f,
     val strokes: Int = 0,
+    /** The photo's longer side in saved pixels (for the brush size label). */
+    val sourceSide: Int = 0,
+    /** A sharp render of the zoomed-in area; drawn only while the view still matches [DetailImage.view]. */
+    val detail: DetailImage? = null,
     val hd: Boolean = false,
     val hdAvailable: Boolean = true,
     val stats: String? = null,
@@ -65,6 +75,15 @@ data class CutoutUi(
 ) {
     val savesTransparent get() = bg == BgChoice.TRANSPARENT
 }
+
+/**
+ * Full-resolution render of [area] of the photo (normalised), made for the visible part [view]
+ * once a zoom settles. Its pixels change in place as strokes land; [frame] signals a redraw.
+ */
+class DetailImage(val bitmap: Bitmap, val area: ImageRect, val view: ImageRect, val frame: Int)
+
+/** Which part of the photo to render sharply ([view]), at about [width]×[height] screen pixels. */
+data class DetailRequest(val view: ImageRect, val width: Int, val height: Int)
 
 val SWATCHES = listOf(
     0xFFFFFFFF.toInt(), 0xFF000000.toInt(), 0xFFE8E8E8.toInt(), 0xFF1E88E5.toInt(),
@@ -111,10 +130,36 @@ class CutoutViewModel @Inject constructor(
     private var coefficients: MaskOps.GuidedCoefficients? = null
     private var loadJob: Job? = null
 
+    // Zoomed-in detail (worker thread).
+    private var tileLayer: RegionLayer? = null
+    private var tilePixels = IntArray(0)
+    private var tileOut = IntArray(0)
+    private var tileBitmap: Bitmap? = null
+    private var tileArea: ImageRect? = null
+    private var tileView: ImageRect? = null
+
     private val renderTick = MutableStateFlow(0L)
+    private val detailRequest = MutableStateFlow<DetailRequest?>(null)
+
+    private val _view = MutableStateFlow(Viewport())
+
+    /** Zoom and pan of the canvas. Kept here so it survives rotation; reset for each new photo. */
+    val view: StateFlow<Viewport> = _view.asStateFlow()
 
     init {
         viewModelScope.launch(worker) { renderTick.collect { if (editor != null && segmentation != null) render() } }
+        viewModelScope.launch(worker) {
+            detailRequest.collect { req ->
+                try {
+                    buildDetail(req)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) { // a missing sharp view is not worth an error screen; the preview still shows
+                    Log.w(TAG, "detail render failed", t)
+                    dropDetail()
+                }
+            }
+        }
         viewModelScope.launch {
             models.state.collect { state ->
                 _ui.update { it.copy(model = state) }
@@ -127,10 +172,12 @@ class CutoutViewModel @Inject constructor(
     override fun onOpen(args: ToolArgs) {
         loadJob?.cancel()
         source = null
+        _view.value = Viewport()
+        detailRequest.value = null
         _ui.update {
             it.copy(
                 phase = CutoutPhase.LOADING, original = null, preview = null, saved = null, savedNote = null,
-                error = null, stats = null, strokes = 0, brushOn = false, bg = BgChoice.TRANSPARENT,
+                error = null, stats = null, strokes = 0, brushOn = false, bg = BgChoice.TRANSPARENT, detail = null,
             )
         }
         loadJob = launchWork {
@@ -157,8 +204,9 @@ class CutoutViewModel @Inject constructor(
 
         editor = CutoutEditor(pw, ph)
         segmentation = null
+        dropDetail()
         val preview = Bitmap.createBitmap(pw, ph, Bitmap.Config.ARGB_8888)
-        _ui.update { it.copy(original = previewSrc, preview = preview) }
+        _ui.update { it.copy(original = previewSrc, preview = preview, sourceSide = maxOf(src.width, src.height)) }
     }
 
     private fun currentEngine() = engines.resolve(_ui.value.engineId)
@@ -199,6 +247,7 @@ class CutoutViewModel @Inject constructor(
         Log.i(TAG, "segment: $stats")
         _ui.update { it.copy(stats = stats, hd = settings.hd.value) }
         render()
+        buildDetail(detailRequest.value) // its base alpha changed too
     }
 
     private fun render() {
@@ -208,6 +257,60 @@ class CutoutViewModel @Inject constructor(
         Compositor.composite(previewPixels, alpha, pw, ph, background(), previewOut)
         preview.setPixels(previewOut, 0, pw, 0, 0, pw, ph)
         _ui.update { it.copy(frame = it.frame + 1, strokes = ed.strokeCount) }
+        renderDetail()
+    }
+
+    /**
+     * Renders [req]'s part of the full-resolution photo at screen size, so zooming in shows real detail
+     * instead of the stretched 1280 px preview. Only called once a pinch settles; while the fingers move
+     * the canvas just scales the preview.
+     */
+    private fun buildDetail(req: DetailRequest?) {
+        val src = source
+        val seg = segmentation
+        if (req == null || src == null || seg == null || editor == null) { dropDetail(); return }
+        val w = src.width; val h = src.height
+        val l = (req.view.left * w).toInt().coerceIn(0, w - 1)
+        val t = (req.view.top * h).toInt().coerceIn(0, h - 1)
+        val r = kotlin.math.ceil(req.view.right * w).toInt().coerceIn(l + 1, w)
+        val b = kotlin.math.ceil(req.view.bottom * h).toInt().coerceIn(t + 1, h)
+        // Never more pixels than the photo has there, nor than the screen shows.
+        val scale = minOf(1f, req.width.toFloat() / (r - l), req.height.toFloat() / (b - t))
+        val ow = maxOf(1, ((r - l) * scale).toInt())
+        val oh = maxOf(1, ((b - t) * scale).toInt())
+        val bitmap = Bitmap.createBitmap(ow, oh, Bitmap.Config.ARGB_8888)
+        Canvas(bitmap).drawBitmap(src, Rect(l, t, r, b), RectF(0f, 0f, ow.toFloat(), oh.toFloat()), Paint(Paint.FILTER_BITMAP_FLAG))
+        val pixels = IntArray(ow * oh).also { bitmap.getPixels(it, 0, ow, 0, 0, ow, oh) }
+        val region = Region(w, h, l.toFloat(), t.toFloat(), ow / (r - l).toFloat(), oh / (b - t).toFloat())
+        val base = coefficients?.let { MaskOps.applyGuided(it, pixels, ow, oh, region) } ?: MaskOps.alphaFromMask(seg.mask, ow, oh, region)
+        tileLayer = RegionLayer(ow, oh, region, base)
+        tilePixels = pixels
+        tileOut = IntArray(ow * oh)
+        tileBitmap = bitmap
+        tileArea = ImageRect(l / w.toFloat(), t / h.toFloat(), r / w.toFloat(), b / h.toFloat())
+        tileView = req.view
+        renderDetail()
+    }
+
+    private fun renderDetail() {
+        val layer = tileLayer ?: return
+        val bitmap = tileBitmap ?: return
+        val ed = editor ?: return
+        val (finished, live) = ed.snapshot()
+        val alpha = layer.render(finished, live)
+        Compositor.composite(tilePixels, alpha, layer.width, layer.height, background(), layer.region, tileOut)
+        bitmap.setPixels(tileOut, 0, layer.width, 0, 0, layer.width, layer.height)
+        val area = tileArea ?: return
+        val view = tileView ?: return
+        _ui.update { it.copy(detail = DetailImage(bitmap, area, view, (it.detail?.frame ?: 0) + 1)) }
+    }
+
+    private fun dropDetail() {
+        tileLayer = null
+        tileBitmap = null
+        tilePixels = IntArray(0)
+        tileOut = IntArray(0)
+        _ui.update { it.copy(detail = null) }
     }
 
     private fun background(): Background = when (_ui.value.bg) {
@@ -241,11 +344,26 @@ class CutoutViewModel @Inject constructor(
 
     fun setBrushSize(size: Float) = _ui.update { it.copy(brushSize = size) }
 
+    // ---- zoom ----
+
+    fun setView(v: Viewport) { _view.value = v }
+
+    fun resetView() { _view.value = Viewport() }
+
+    /** The canvas settled on a zoomed view: render that part sharply (null = not zoomed, drop it). */
+    fun requestDetail(req: DetailRequest?) { detailRequest.value = req }
+
+    // ---- touch-up ----
+
+    /** [x], [y] normalised; the brush keeps its on-screen size, so it is finer in the image when zoomed in. */
     fun strokeStart(x: Float, y: Float) {
         val s = _ui.value
-        editor?.begin(s.brushMode, s.brushSize, x, y)
+        editor?.begin(s.brushMode, _view.value.brushRadius(s.brushSize), x, y)
         requestRender()
     }
+
+    /** A second finger came down: that was the start of a pinch, not a stroke. */
+    fun strokeCancel() { if (editor?.cancel() == true) requestRender() }
 
     fun strokeMove(x: Float, y: Float) { editor?.extend(x, y); requestRender() }
 

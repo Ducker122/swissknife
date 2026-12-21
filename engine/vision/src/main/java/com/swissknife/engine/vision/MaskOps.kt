@@ -30,15 +30,22 @@ object MaskOps {
     }
 
     /** Precomputed bilinear sampling positions along one axis (pixel-centre aligned, like align_corners=false). */
-    class Axis(src: Int, dst: Int) {
-        val i0 = IntArray(dst)
-        val i1 = IntArray(dst)
-        val f = FloatArray(dst)
+    /**
+     * Bilinear sampling positions along one axis: output pixel d covers full-image coordinate
+     * `start + (d + 0.5) / scale`, read from a [src]-sized grid that spans the [full] image.
+     */
+    class Axis(src: Int, full: Int, start: Float, scale: Float, count: Int) {
+        /** The whole image: [dst] output pixels over a [src]-sized grid. */
+        constructor(src: Int, dst: Int) : this(src, dst, 0f, 1f, dst)
+
+        val i0 = IntArray(count)
+        val i1 = IntArray(count)
+        val f = FloatArray(count)
 
         init {
-            val scale = src.toFloat() / dst
-            for (d in 0 until dst) {
-                val s = ((d + 0.5f) * scale - 0.5f).coerceIn(0f, (src - 1).toFloat())
+            val toSrc = src.toFloat() / full
+            for (d in 0 until count) {
+                val s = ((start + (d + 0.5f) / scale) * toSrc - 0.5f).coerceIn(0f, (src - 1).toFloat())
                 val lo = s.toInt()
                 i0[d] = lo
                 i1[d] = min(lo + 1, src - 1)
@@ -69,6 +76,18 @@ object MaskOps {
     fun alphaFromMask(mask: Mask, width: Int, height: Int): ByteArray {
         val v = resizeBilinear(mask.values, mask.width, mask.height, width, height)
         return ByteArray(v.size) { toByte(v[it]) }
+    }
+
+    /** [alphaFromMask] for just [region] of the image, [width]×[height] output pixels. */
+    fun alphaFromMask(mask: Mask, width: Int, height: Int, region: Region): ByteArray {
+        val xs = region.xAxis(mask.width, width)
+        val ys = region.yAxis(mask.height, height)
+        val out = ByteArray(width * height)
+        for (y in 0 until height) {
+            val r0 = ys.i0[y] * mask.width; val r1 = ys.i1[y] * mask.width; val fy = ys.f[y]
+            for (x in 0 until width) out[y * width + x] = toByte(lerp2(mask.values, r0, r1, xs.i0[x], xs.i1[x], xs.f[x], fy))
+        }
+        return out
     }
 
     fun luma(argb: Int): Float =
@@ -150,9 +169,13 @@ object MaskOps {
     private const val REFINE_HIGH = 0.9f
 
     /** Applies guided-filter coefficients at the pixels' own resolution (e.g. the full photo). */
-    fun applyGuided(c: GuidedCoefficients, pixels: IntArray, width: Int, height: Int): ByteArray {
-        val xs = Axis(c.width, width)
-        val ys = Axis(c.height, height)
+    fun applyGuided(c: GuidedCoefficients, pixels: IntArray, width: Int, height: Int): ByteArray =
+        applyGuided(c, pixels, width, height, Region.whole(width, height))
+
+    /** HD alpha for [region] only; [pixels] are that region of the photo at [width]×[height]. */
+    fun applyGuided(c: GuidedCoefficients, pixels: IntArray, width: Int, height: Int, region: Region): ByteArray {
+        val xs = region.xAxis(c.width, width)
+        val ys = region.yAxis(c.height, height)
         val out = ByteArray(width * height)
         for (y in 0 until height) {
             val r0 = ys.i0[y] * c.width

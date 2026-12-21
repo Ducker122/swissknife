@@ -28,10 +28,13 @@ object Brush {
      * Applies a stroke to [alpha] in place. Coverage is the maximum over all stamps, so
      * overlapping stamps along one stroke don't compound: one stroke = one even pass.
      */
-    fun apply(alpha: ByteArray, w: Int, h: Int, stroke: Stroke) {
-        val r = max(1f, stroke.radius * max(w, h))
-        val px = FloatArray(stroke.points.size / 2) { stroke.points[it * 2] * w }
-        val py = FloatArray(stroke.points.size / 2) { stroke.points[it * 2 + 1] * h }
+    fun apply(alpha: ByteArray, w: Int, h: Int, stroke: Stroke) = apply(alpha, w, h, stroke, Region.whole(w, h))
+
+    /** Applies [stroke] to an [alpha] buffer that covers [region] of the image (zoomed-in detail). */
+    fun apply(alpha: ByteArray, w: Int, h: Int, stroke: Stroke, region: Region) {
+        val r = max(1f, stroke.radius * region.longSideOut)
+        val px = FloatArray(stroke.points.size / 2) { region.outX(stroke.points[it * 2]) }
+        val py = FloatArray(stroke.points.size / 2) { region.outY(stroke.points[it * 2 + 1]) }
 
         val left = max(0, (px.min() - r).toInt())
         val top = max(0, (py.min() - r).toInt())
@@ -79,6 +82,10 @@ object Brush {
 
     fun applyAll(alpha: ByteArray, w: Int, h: Int, strokes: List<Stroke>) {
         for (s in strokes) apply(alpha, w, h, s)
+    }
+
+    fun applyAll(alpha: ByteArray, w: Int, h: Int, strokes: List<Stroke>, region: Region) {
+        for (s in strokes) apply(alpha, w, h, s, region)
     }
 
     private fun smooth(t: Float) = t * t * (3 - 2 * t)

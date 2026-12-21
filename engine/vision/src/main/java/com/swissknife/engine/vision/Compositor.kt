@@ -20,7 +20,11 @@ object Compositor {
      * Combines the photo with its alpha mask over [background]. Writes into [out]
      * (may be the same array as [pixels]). Output ints are non-premultiplied ARGB.
      */
-    fun composite(pixels: IntArray, alpha: ByteArray, w: Int, h: Int, background: Background, out: IntArray = IntArray(w * h)): IntArray {
+    fun composite(pixels: IntArray, alpha: ByteArray, w: Int, h: Int, background: Background, out: IntArray = IntArray(w * h)): IntArray =
+        composite(pixels, alpha, w, h, background, Region.whole(w, h), out)
+
+    /** [composite] for a buffer covering [region] of the image; only matters for the blurred background. */
+    fun composite(pixels: IntArray, alpha: ByteArray, w: Int, h: Int, background: Background, region: Region, out: IntArray): IntArray {
         when (background) {
             Background.Transparent -> for (i in 0 until w * h) {
                 out[i] = (MaskOps.alphaOf(alpha[i]) shl 24) or (pixels[i] and 0xFFFFFF)
@@ -29,8 +33,8 @@ object Compositor {
                 out[i] = blend(pixels[i], background.argb, MaskOps.alphaOf(alpha[i]))
             }
             is Background.Blurred -> {
-                val xs = MaskOps.Axis(background.width, w)
-                val ys = MaskOps.Axis(background.height, h)
+                val xs = region.xAxis(background.width, w)
+                val ys = region.yAxis(background.height, h)
                 val bp = background.pixels
                 val bw = background.width
                 for (y in 0 until h) {

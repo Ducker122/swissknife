@@ -11,6 +11,9 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -152,7 +155,7 @@ private fun EngineRow(ui: CutoutUi, vm: CutoutViewModel) {
 }
 
 @Composable
-private fun CutoutArea(ui: CutoutUi, vm: CutoutViewModel) {
+private fun BoxScope.CutoutArea(ui: CutoutUi, vm: CutoutViewModel) {
     when (ui.phase) {
         CutoutPhase.LOADING -> Busy("Opening photo…")
         CutoutPhase.NEEDS_MODEL -> ModelDownloadCard(ui.model, vm::downloadModel, vm::cancelDownload)
@@ -166,18 +169,50 @@ private fun CutoutArea(ui: CutoutUi, vm: CutoutViewModel) {
             Button(onClick = vm::retry) { Text("Try again") }
         }
         else -> ui.preview?.let { preview ->
+            val view by vm.view.collectAsStateWithLifecycle()
+            val editing = ui.phase == CutoutPhase.EDITING
             CutoutCanvas(
                 bitmap = preview,
                 transparent = ui.bg == BgChoice.TRANSPARENT,
                 frame = ui.frame,
-                brush = if (ui.brushOn && ui.phase == CutoutPhase.EDITING) ui.brushSize else null,
+                view = view,
+                detail = ui.detail,
+                interactive = editing,
+                brush = if (ui.brushOn && editing) ui.brushSize else null,
+                onView = vm::setView,
+                onResetView = vm::resetView,
+                onDetail = vm::requestDetail,
                 onStrokeStart = vm::strokeStart,
                 onStrokeMove = vm::strokeMove,
                 onStrokeEnd = vm::strokeEnd,
+                onStrokeCancel = vm::strokeCancel,
+                onUndo = vm::undo,
             )
+            if (view.zoomed && editing) {
+                Row(
+                    Modifier.align(Alignment.BottomEnd).padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        String.format(java.util.Locale.ROOT, "%.1f×", view.scale),
+                        Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.8f), CircleShape).padding(horizontal = 8.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                    FilledTonalButton(onClick = vm::resetView, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("Fit") }
+                }
+            }
             if (ui.phase == CutoutPhase.SAVING) Busy("Saving full resolution…")
         }
     }
+}
+
+/** The brush diameter in photo pixels: it shrinks as you zoom in, since the circle keeps its size on screen. */
+@Composable
+private fun BrushPixels(ui: CutoutUi, vm: CutoutViewModel) {
+    val view by vm.view.collectAsStateWithLifecycle()
+    val px = (2 * view.brushRadius(ui.brushSize) * ui.sourceSide).toInt().coerceAtLeast(1)
+    Text("Ø $px px", style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(64.dp))
 }
 
 @Composable
@@ -293,6 +328,7 @@ private fun EditControls(ui: CutoutUi, vm: CutoutViewModel, scrolls: Boolean) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Size", Modifier.width(40.dp))
                 Slider(value = ui.brushSize, onValueChange = vm::setBrushSize, valueRange = 0.01f..0.12f, modifier = Modifier.weight(1f))
+                BrushPixels(ui, vm)
                 TextButton(onClick = vm::undo, enabled = ui.strokes > 0) { Text("Undo") }
             }
         }
@@ -323,86 +359,6 @@ private fun SavedControls(ui: CutoutUi, onEditAgain: () -> Unit, onDone: () -> U
             OutlinedButton(onClick = onEditAgain) { Text("Edit again") }
             Spacer(Modifier.weight(1f))
             TextButton(onClick = onDone) { Text("Done") }
-        }
-    }
-}
-
-/**
- * Shows the cutout fitted into the available space, over a checkerboard when transparent.
- * With [brush] set (a radius fraction), drags become touch-up strokes in normalised coordinates.
- */
-@Composable
-private fun CutoutCanvas(
-    bitmap: android.graphics.Bitmap,
-    transparent: Boolean,
-    frame: Int,
-    dim: Boolean = false,
-    brush: Float? = null,
-    onStrokeStart: (Float, Float) -> Unit = { _, _ -> },
-    onStrokeMove: (Float, Float) -> Unit = { _, _ -> },
-    onStrokeEnd: () -> Unit = {},
-) {
-    var area by remember { mutableStateOf(Rect.Zero) }
-    var cursor by remember { mutableStateOf<Offset?>(null) }
-    val image = remember(bitmap) { bitmap.asImageBitmap() }
-    val light = Color(0xFFFFFFFF)
-    val dark = Color(0xFFDDDDDD)
-
-    fun norm(p: Offset): Pair<Float, Float> =
-        ((p.x - area.left) / area.width).coerceIn(0f, 1f) to ((p.y - area.top) / area.height).coerceIn(0f, 1f)
-
-    val input = if (brush == null) Modifier else Modifier.pointerInput(brush) {
-        awaitEachGesture {
-            val down = awaitFirstDown()
-            down.consume()
-            norm(down.position).let { (x, y) -> onStrokeStart(x, y) }
-            cursor = down.position
-            while (true) {
-                val event = awaitPointerEvent()
-                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                if (!change.pressed) break
-                change.consume()
-                cursor = change.position
-                norm(change.position).let { (x, y) -> onStrokeMove(x, y) }
-            }
-            onStrokeEnd()
-            cursor = null
-        }
-    }
-
-    Canvas(Modifier.fillMaxSize().then(input)) {
-        val scale = min(size.width / bitmap.width, size.height / bitmap.height)
-        val w = bitmap.width * scale
-        val h = bitmap.height * scale
-        val rect = Rect(Offset((size.width - w) / 2, (size.height - h) / 2), Size(w, h))
-        if (rect != area) area = rect
-        @Suppress("UNUSED_EXPRESSION") frame // read so each new frame redraws the in-place-updated bitmap
-        if (transparent) {
-            val cell = 12.dp.toPx()
-            clipRect(rect.left, rect.top, rect.right, rect.bottom) {
-                var y = rect.top; var row = 0
-                while (y < rect.bottom) {
-                    var x = rect.left; var col = row % 2
-                    while (x < rect.right) {
-                        drawRect(if (col % 2 == 0) light else dark, Offset(x, y), Size(cell, cell))
-                        x += cell; col++
-                    }
-                    y += cell; row++
-                }
-            }
-        }
-        drawImage(
-            image,
-            dstOffset = IntOffset(rect.left.roundToInt(), rect.top.roundToInt()),
-            dstSize = IntSize(rect.width.roundToInt(), rect.height.roundToInt()),
-            alpha = if (dim) 0.5f else 1f,
-            filterQuality = FilterQuality.Medium,
-        )
-        val c = cursor
-        if (brush != null && c != null) {
-            val r = brush * max(rect.width, rect.height)
-            drawCircle(Color.White, r, c, style = Stroke(3.dp.toPx()))
-            drawCircle(Color.Black, r, c, style = Stroke(1.dp.toPx()))
         }
     }
 }
