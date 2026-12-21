@@ -3,12 +3,14 @@ package com.swissknife.app.ui.trim
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
-import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.swissknife.app.jobs.JobExecutor
+import com.swissknife.app.ui.tool.ToolArgs
+import com.swissknife.app.ui.tool.ToolViewModel
 import com.swissknife.core.pipeline.ExportPreset
 import com.swissknife.core.pipeline.Job
 import com.swissknife.core.pipeline.MediaRef
+import com.swissknife.core.pipeline.Recipes
 import com.swissknife.core.pipeline.ReframeMode
 import com.swissknife.core.pipeline.RenderSpecResolver
 import com.swissknife.core.pipeline.SizeQualityHint
@@ -55,24 +57,18 @@ data class TrimUiState(
 class TrimViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val executor: JobExecutor,
-) : ViewModel() {
+) : ToolViewModel() {
 
     private val _state = MutableStateFlow(TrimUiState())
     val state: StateFlow<TrimUiState> = _state
     private var input: MediaRef? = null
 
-    private var loadedSession: Int? = null
+    /** Opening the clip again while its export is still running keeps showing the progress. */
+    override fun keepCurrentOnReopen() = _state.value.phase == TrimUiState.Phase.EXPORTING
 
-    /**
-     * Called whenever the Trim screen is composed for [ref] in edit [session]. The same session means the
-     * screen was only recreated (e.g. rotation): keep everything, including a finished "Saved" result.
-     * A new session means the user opened the clip again: start a fresh edit, unless an export of this
-     * clip is still running, which keeps showing its progress.
-     */
-    fun load(ref: MediaRef, session: Int) {
-        if (input == ref && loadedSession == session) return
-        loadedSession = session
-        if (input == ref && _state.value.phase == TrimUiState.Phase.EXPORTING) return
+    /** A fresh edit of the clip (new share or pick); rotation keeps the current one, see [ToolViewModel]. */
+    override fun onOpen(args: ToolArgs) {
+        val ref = args.input
         input = ref
         _state.value = TrimUiState()
         viewModelScope.launch {
@@ -115,6 +111,14 @@ class TrimViewModel @Inject constructor(
     fun editAgain() = _state.update {
         it.copy(phase = TrimUiState.Phase.READY, progress = 0f, output = null, outputBytes = null, error = null)
     }
+
+    /** What this result would save as a recipe: the range (unless it is the whole clip) and the preset. */
+    fun recipeSteps(): List<Step> {
+        val s = _state.value
+        return Recipes.fromTrim(s.startMs, s.endMs, s.durationMs, s.preset, s.reframeMode)
+    }
+
+    fun recipeName(): String = Recipes.trimName(recipeSteps(), _state.value.preset)
 
     fun retry() = _state.update { it.copy(phase = TrimUiState.Phase.READY, error = null) }
 

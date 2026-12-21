@@ -47,7 +47,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,10 +67,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.swissknife.app.cutout.ModelState
-import com.swissknife.core.pipeline.MediaRef
+import com.swissknife.app.ui.recipes.SaveRecipeButton
+import com.swissknife.app.ui.tool.ToolArgs
+import com.swissknife.app.ui.tool.toolViewModel
+import com.swissknife.core.pipeline.Recipes
 import com.swissknife.engine.vision.BrushMode
 import kotlin.math.max
 import kotlin.math.min
@@ -80,14 +81,13 @@ import kotlin.math.roundToInt
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CutoutScreen(
-    input: MediaRef,
-    session: Int,
+    args: ToolArgs,
     onBack: () -> Unit,
     onDone: () -> Unit,
     onOpenSettings: () -> Unit,
-    vm: CutoutViewModel = hiltViewModel(key = "cutout:" + input.uri),
+    onManageRecipes: () -> Unit,
 ) {
-    LaunchedEffect(input, session) { vm.load(input, session) }
+    val vm: CutoutViewModel = toolViewModel(args)
     val ui by vm.ui.collectAsStateWithLifecycle()
     BackHandler(onBack = onBack)
 
@@ -119,7 +119,7 @@ fun CutoutScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         EngineRow(ui, vm)
-                        PhaseControls(ui, vm, onDone, scrolls = false)
+                        PhaseControls(ui, vm, onDone, onManageRecipes, scrolls = false)
                         Spacer(Modifier.size(8.dp))
                     }
                 }
@@ -128,7 +128,7 @@ fun CutoutScreen(
                     EngineRow(ui, vm)
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { CutoutArea(ui, vm) }
                     // Capped so the photo always keeps at least half the screen.
-                    Box(Modifier.heightIn(max = fullHeight * 0.5f)) { PhaseControls(ui, vm, onDone, scrolls = true) }
+                    Box(Modifier.heightIn(max = fullHeight * 0.5f)) { PhaseControls(ui, vm, onDone, onManageRecipes, scrolls = true) }
                     Spacer(Modifier.size(8.dp))
                 }
             }
@@ -181,10 +181,23 @@ private fun CutoutArea(ui: CutoutUi, vm: CutoutViewModel) {
 }
 
 @Composable
-private fun PhaseControls(ui: CutoutUi, vm: CutoutViewModel, onDone: () -> Unit, scrolls: Boolean) {
+private fun PhaseControls(ui: CutoutUi, vm: CutoutViewModel, onDone: () -> Unit, onManageRecipes: () -> Unit, scrolls: Boolean) {
     when (ui.phase) {
         CutoutPhase.EDITING -> EditControls(ui, vm, scrolls)
-        CutoutPhase.SAVED -> SavedControls(ui, vm::editAgain, onDone)
+        CutoutPhase.SAVED -> Column(
+            if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SavedControls(ui, vm::editAgain, onDone)
+            val step = vm.recipeStep()
+            SaveRecipeButton(
+                resultKey = ui.saved.toString(),
+                defaultName = Recipes.cutoutName(step),
+                steps = listOf(step),
+                forWhat = "a photo",
+                onManageRecipes = onManageRecipes,
+            )
+        }
         else -> ui.stats?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     }
 }
@@ -199,7 +212,7 @@ private fun Busy(label: String) {
 }
 
 @Composable
-private fun ModelDownloadCard(state: ModelState?, onDownload: () -> Unit, onCancel: () -> Unit) {
+internal fun ModelDownloadCard(state: ModelState?, onDownload: () -> Unit, onCancel: () -> Unit) {
     val total = state?.totalBytes ?: 0L
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

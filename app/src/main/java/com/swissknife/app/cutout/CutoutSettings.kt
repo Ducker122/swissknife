@@ -35,13 +35,33 @@ class CutoutSettings @Inject constructor(
         _hd.value = on
     }
 
-    var engineId: String
-        get() = prefs.getString(KEY_ENGINE, null) ?: DEFAULT_ENGINE
+    /** The engine the user last picked, or null to use the build's default (see [CutoutEngines]). */
+    var engineId: String?
+        get() = prefs.getString(KEY_ENGINE, null)
         set(value) = prefs.edit().putString(KEY_ENGINE, value).apply()
 
     companion object {
         private const val KEY_HD = "hd"
-        private const val KEY_ENGINE = "engine"
-        const val DEFAULT_ENGINE = "u2net"
+
+        // "engine" held the choice while U²-Net was the default everywhere; a new key lets the store
+        // build's new default (ML Kit) apply once to existing installs.
+        private const val KEY_ENGINE = "engine_choice"
     }
+}
+
+/** The engines in this build, the build's default first. */
+@Singleton
+class CutoutEngines @Inject constructor(
+    engines: Set<@JvmSuppressWildcards com.swissknife.engine.vision.CutoutEngine>,
+    private val settings: CutoutSettings,
+) {
+    val all = engines.sortedWith(compareBy({ !it.preferredDefault }, { it.id }))
+
+    val default get() = all.first()
+
+    /** [id] if this build has it, else the default (e.g. an ML Kit recipe run in the full build). */
+    fun resolve(id: String?) = all.firstOrNull { it.id == id } ?: default
+
+    /** What the cutout screen opens with: the user's last pick, else the default. */
+    fun current() = resolve(settings.engineId)
 }

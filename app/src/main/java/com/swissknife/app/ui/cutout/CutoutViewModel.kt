@@ -1,30 +1,27 @@
 package com.swissknife.app.ui.cutout
 
-import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.ColorSpace
-import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.SystemClock
-import android.provider.OpenableColumns
 import android.util.Log
-import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.swissknife.app.cutout.CutoutEngines
 import com.swissknife.app.cutout.CutoutModelManager
+import com.swissknife.app.cutout.CutoutProcessor
 import com.swissknife.app.cutout.CutoutSettings
 import com.swissknife.app.cutout.ModelState
-import com.swissknife.app.jobs.MediaStoreSaver
-import com.swissknife.core.pipeline.MediaRef
+import com.swissknife.app.ui.tool.ToolArgs
+import com.swissknife.app.ui.tool.ToolViewModel
+import com.swissknife.core.pipeline.CutoutBackground
+import com.swissknife.core.pipeline.Step
 import com.swissknife.engine.vision.Background
 import com.swissknife.engine.vision.Brush
 import com.swissknife.engine.vision.BrushMode
 import com.swissknife.engine.vision.Compositor
 import com.swissknife.engine.vision.CutoutEditor
-import com.swissknife.engine.vision.CutoutEngine
 import com.swissknife.engine.vision.MaskOps
 import com.swissknife.engine.vision.Segmentation
 import dagger.hilt.android.lifecycle.HiltViewModel
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -34,8 +31,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.io.File
-import java.util.Locale
 import javax.inject.Inject
 
 enum class CutoutPhase { LOADING, NEEDS_MODEL, SEGMENTING, EDITING, SAVING, SAVED, ERROR }
@@ -84,20 +79,18 @@ val SWATCHES = listOf(
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class CutoutViewModel @Inject constructor(
-    @ApplicationContext private val app: Context,
-    engines: Set<@JvmSuppressWildcards CutoutEngine>,
+    private val engines: CutoutEngines,
     private val models: CutoutModelManager,
     private val settings: CutoutSettings,
-    private val saver: MediaStoreSaver,
-) : ViewModel() {
+    private val processor: CutoutProcessor,
+) : ToolViewModel() {
 
-    private val engines = engines.sortedBy { if (it.id == CutoutSettings.DEFAULT_ENGINE) "" else it.id }
     private val worker = Dispatchers.Default.limitedParallelism(1)
 
     private val _ui = MutableStateFlow(
         CutoutUi(
-            engines = this.engines.map { EngineOption(it.id, it.label, it.note) },
-            engineId = settings.engineId.takeIf { id -> this.engines.any { it.id == id } } ?: this.engines.first().id,
+            engines = engines.all.map { EngineOption(it.id, it.label, it.note) },
+            engineId = engines.current().id,
             hd = settings.hd.value,
             hdAvailable = settings.hdAvailable,
         ),
@@ -105,8 +98,6 @@ class CutoutViewModel @Inject constructor(
     val ui: StateFlow<CutoutUi> = _ui.asStateFlow()
 
     // ---- worker-thread state ----
-    private var loadedUri: String? = null
-    private var loadedSession: Int? = null
     private var displayName = "image"
     private var source: Bitmap? = null
     private var pw = 0; private var ph = 0
@@ -132,15 +123,10 @@ class CutoutViewModel @Inject constructor(
         }
     }
 
-    /**
-     * [session] changes every time a photo is opened, so opening the same photo again starts a fresh
-     * cutout instead of showing the last one. Rotation keeps the same session and the same edit.
-     */
-    fun load(ref: MediaRef, session: Int) {
-        if (ref.uri == loadedUri && session == loadedSession) return
-        loadedUri = ref.uri
-        loadedSession = session
+    /** A new share (or the same photo shared again): start a fresh cutout. Rotation doesn't get here. */
+    override fun onOpen(args: ToolArgs) {
         loadJob?.cancel()
+        source = null
         _ui.update {
             it.copy(
                 phase = CutoutPhase.LOADING, original = null, preview = null, saved = null, savedNote = null,
@@ -148,24 +134,15 @@ class CutoutViewModel @Inject constructor(
             )
         }
         loadJob = launchWork {
-            decode(Uri.parse(ref.uri))
+            decode(Uri.parse(args.input.uri))
             segment()
         }
     }
 
     private fun decode(uri: Uri) {
-        val start = SystemClock.elapsedRealtime()
-        var originalSize = ""
-        val decoded = ImageDecoder.decodeBitmap(ImageDecoder.createSource(app.contentResolver, uri)) { decoder, info, _ ->
-            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
-            originalSize = "${info.size.width}x${info.size.height}"
-            val (w, h) = Compositor.fit(info.size.width, info.size.height, MAX_SIDE)
-            if (w != info.size.width || h != info.size.height) decoder.setTargetSize(w, h)
-        }
-        val src = if (decoded.config == Bitmap.Config.ARGB_8888) decoded else decoded.copy(Bitmap.Config.ARGB_8888, false)
+        val src = processor.decode(uri)
         source = src
-        displayName = queryName(uri)
+        displayName = processor.displayName(uri)
 
         val (pW, pH) = Compositor.fit(src.width, src.height, PREVIEW_SIDE)
         pw = pW; ph = pH
@@ -175,31 +152,25 @@ class CutoutViewModel @Inject constructor(
 
         val (gW, gH) = Compositor.fit(src.width, src.height, MaskOps.REFINE_GUIDE_SIDE)
         gw = gW; gh = gH
-        guidePixels = scaledPixels(src, gw, gh)
-
-        val (bw, bh) = Compositor.fit(src.width, src.height, BLUR_SIDE)
-        blurSmall = Background.Blurred(Compositor.blur(scaledPixels(src, bw, bh), bw, bh, radius = 6), bw, bh)
+        guidePixels = processor.scaledPixels(src, gw, gh)
+        blurSmall = processor.blurredBackground(src)
 
         editor = CutoutEditor(pw, ph)
         segmentation = null
         val preview = Bitmap.createBitmap(pw, ph, Bitmap.Config.ARGB_8888)
-        Log.i(TAG, "decoded $originalSize -> ${src.width}x${src.height} in ${SystemClock.elapsedRealtime() - start} ms")
         _ui.update { it.copy(original = previewSrc, preview = preview) }
     }
 
-    private fun currentEngine() = engines.first { it.id == _ui.value.engineId }
+    private fun currentEngine() = engines.resolve(_ui.value.engineId)
 
     private fun segmentAsync() = launchWork { segment() }
 
     private suspend fun segment() {
         val src = source ?: return
         val engine = currentEngine()
-        if (engine.requiredModels.isNotEmpty() && models.state.value !is ModelState.Installed) {
-            models.refresh()
-            if (models.state.value !is ModelState.Installed) {
-                _ui.update { it.copy(phase = CutoutPhase.NEEDS_MODEL) }
-                return
-            }
+        if (!processor.ready(engine.id)) {
+            _ui.update { it.copy(phase = CutoutPhase.NEEDS_MODEL) }
+            return
         }
         _ui.update { it.copy(phase = CutoutPhase.SEGMENTING, error = null) }
         val seg = engine.segment(src)
@@ -286,12 +257,24 @@ class CutoutViewModel @Inject constructor(
 
     fun cancelDownload() = models.cancel()
 
-    fun retry() {
-        val uri = loadedUri ?: return
-        if (source == null) { val session = loadedSession ?: 0; loadedUri = null; load(MediaRef(uri, null), session) } else segmentAsync()
-    }
+    fun retry() { if (source == null) reopen() else segmentAsync() }
 
     fun editAgain() = _ui.update { it.copy(phase = CutoutPhase.EDITING, saved = null, savedNote = null) }
+
+    /** The current settings as a recipe step (touch-up strokes belong to this photo and aren't kept). */
+    fun recipeStep(): Step.RemoveBg {
+        val s = _ui.value
+        return Step.RemoveBg(
+            hd = s.hd && s.hdAvailable,
+            background = when (s.bg) {
+                BgChoice.TRANSPARENT -> CutoutBackground.TRANSPARENT
+                BgChoice.COLOUR -> CutoutBackground.COLOUR
+                BgChoice.BLUR -> CutoutBackground.BLUR
+            },
+            colour = s.colour,
+            engineId = s.engineId,
+        )
+    }
 
     fun save() {
         _ui.update { it.copy(phase = CutoutPhase.SAVING) }
@@ -305,21 +288,8 @@ class CutoutViewModel @Inject constructor(
             val alpha = coefficients?.let { MaskOps.applyGuided(it, pixels, w, h) } ?: MaskOps.alphaFromMask(seg.mask, w, h)
             Brush.applyAll(alpha, w, h, ed.strokes())
             Compositor.composite(pixels, alpha, w, h, background(), pixels)
-            val png = _ui.value.savesTransparent
-            val out = Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
-            val dir = File(app.cacheDir, "cutout").apply { mkdirs() }
-            val ext = if (png) "png" else "jpg"
-            val mime = if (png) "image/png" else "image/jpeg"
-            val file = File(dir, "cutout.$ext")
-            file.outputStream().use { out.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, if (png) 100 else 95, it) }
-            out.recycle()
-            val uri = saver.save(file, "${displayName}_cutout.$ext", mime)
-            val bytes = file.length()
-            file.delete()
-            val ms = SystemClock.elapsedRealtime() - start
-            val note = "${ext.uppercase(Locale.ROOT)} · ${w}×$h · ${mb(bytes)} · saved in ${secs(ms)}"
-            Log.i(TAG, "saved: $note")
-            _ui.update { it.copy(phase = CutoutPhase.SAVED, saved = uri, savedMime = mime, savedNote = note) }
+            val saved = processor.save(pixels, w, h, _ui.value.savesTransparent, "${displayName}_cutout", start)
+            _ui.update { it.copy(phase = CutoutPhase.SAVED, saved = saved.uri, savedMime = saved.mime, savedNote = saved.note) }
         }
     }
 
@@ -335,30 +305,15 @@ class CutoutViewModel @Inject constructor(
         }
     }
 
-    private fun queryName(uri: Uri): String = runCatching {
-        app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-            if (c.moveToFirst()) c.getString(0)?.substringBeforeLast('.') else null
-        }
-    }.getOrNull() ?: "image"
-
-    private fun scaledPixels(src: Bitmap, w: Int, h: Int): IntArray {
-        val b = if (w == src.width && h == src.height) src else Bitmap.createScaledBitmap(src, w, h, true)
-        return IntArray(w * h).also { b.getPixels(it, 0, w, 0, 0, w, h); if (b !== src) b.recycle() }
-    }
-
     override fun onCleared() {
         models.refresh()
     }
 
     companion object {
-        private const val TAG = "SwissKnife/Vision"
-
-        /** Photos are decoded at most this big (≈ 12 MP for 4:3); bigger ones are scaled down. */
-        const val MAX_SIDE = 4096
+        private const val TAG = CutoutProcessor.TAG
         const val PREVIEW_SIDE = 1280
-        const val BLUR_SIDE = 256
 
-        fun secs(ms: Long) = String.format(Locale.ROOT, "%.2f s", ms / 1000.0)
-        fun mb(bytes: Long) = String.format(Locale.ROOT, "%.1f MB", bytes / 1_000_000.0)
+        fun secs(ms: Long) = CutoutProcessor.secs(ms)
+        fun mb(bytes: Long) = CutoutProcessor.mb(bytes)
     }
 }

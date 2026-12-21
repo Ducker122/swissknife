@@ -29,6 +29,7 @@ import kotlin.coroutines.resumeWithException
 class MlKitCutoutEngine(private val context: Context) : CutoutEngine {
     override val id = "mlkit"
     override val label = "ML Kit"
+    override val preferredDefault = true
     override val requiredModels = emptyList<ModelFile>()
     override val note = "Google Play services · store build only"
 

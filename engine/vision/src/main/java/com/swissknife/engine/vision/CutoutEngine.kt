@@ -16,6 +16,9 @@ interface CutoutEngine {
     /** A one-line note shown in the UI, e.g. where the model comes from. */
     val note: String
 
+    /** True if this engine should be picked when the user hasn't chosen one (ML Kit in the store build). */
+    val preferredDefault: Boolean get() = false
+
     suspend fun segment(image: Bitmap): Segmentation
 }
 

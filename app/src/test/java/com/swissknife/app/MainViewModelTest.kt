@@ -65,4 +65,27 @@ class MainViewModelTest {
         MainViewModel(saved).apply { open(video); close() }
         assertNull(MainViewModel(saved).session.value.media)
     }
+
+    @Test fun `each recipe tap is a new run, and rotation keeps the run`() {
+        val saved = SavedStateHandle()
+        val vm = MainViewModel(saved)
+        vm.open(video)
+        vm.runRecipe("r1")
+        val first = vm.session.value
+        assertEquals("r1", first.recipeId)
+        assertEquals(first, MainViewModel(saved).session.value) // rotation: same run, same recipe
+        vm.backToPicker()
+        assertNull(vm.session.value.recipeId)
+        vm.runRecipe("r1")
+        assertNotEquals(first.run, vm.session.value.run)
+        assertEquals(first.id, vm.session.value.id)
+    }
+
+    @Test fun `choosing a tool leaves the recipe`() {
+        val vm = MainViewModel(SavedStateHandle())
+        vm.open(video)
+        vm.runRecipe("r1")
+        vm.chooseTool(Tool.TRIM)
+        assertNull(vm.session.value.recipeId)
+    }
 }

@@ -29,22 +29,22 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.swissknife.app.ui.trim.TrimUiState.Phase
 import com.swissknife.core.pipeline.ExportPreset
-import com.swissknife.core.pipeline.MediaRef
+import com.swissknife.app.ui.recipes.SaveRecipeButton
+import com.swissknife.app.ui.tool.ToolArgs
+import com.swissknife.app.ui.tool.toolViewModel
 import com.swissknife.core.pipeline.ReframeMode
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TrimScreen(input: MediaRef, session: Int, onBack: () -> Unit, onDone: () -> Unit, vm: TrimViewModel = hiltViewModel(key = input.uri)) {
-    LaunchedEffect(input, session) { vm.load(input, session) }
+fun TrimScreen(args: ToolArgs, onBack: () -> Unit, onDone: () -> Unit, onManageRecipes: () -> Unit) {
+    val vm: TrimViewModel = toolViewModel(args)
     val state by vm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     BackHandler(onBack = onBack)
@@ -139,6 +139,13 @@ fun TrimScreen(input: MediaRef, session: Int, onBack: () -> Unit, onDone: () -> 
                         }) { Text("Open") }
                     }
                     Button(onClick = vm::editAgain) { Text("Make another edit") }
+                    SaveRecipeButton(
+                        resultKey = state.output.toString(),
+                        defaultName = vm.recipeName(),
+                        steps = vm.recipeSteps(),
+                        forWhat = "a video",
+                        onManageRecipes = onManageRecipes,
+                    )
                     OutlinedButton(onClick = onDone) { Text("Done") }
                 }
             }

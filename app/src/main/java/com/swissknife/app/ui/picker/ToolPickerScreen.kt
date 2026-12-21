@@ -18,7 +18,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,6 +46,8 @@ import androidx.compose.ui.unit.dp
 import com.swissknife.app.ui.IMPLEMENTED_TOOLS
 import com.swissknife.app.ui.description
 import com.swissknife.app.ui.label
+import com.swissknife.app.ui.recipes.summary
+import com.swissknife.core.pipeline.Recipe
 import com.swissknife.core.pipeline.MediaKind
 import com.swissknife.core.pipeline.MediaRef
 import com.swissknife.core.pipeline.Tool
@@ -52,7 +57,15 @@ import kotlinx.coroutines.withContext
 /** "What do you want to do?": every shared or picked item lands here; one tap opens a tool. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ToolPickerScreen(media: MediaRef, tools: List<Tool>, onTool: (Tool) -> Unit, onBack: () -> Unit) {
+fun ToolPickerScreen(
+    media: MediaRef,
+    tools: List<Tool>,
+    recipes: List<Recipe>,
+    onTool: (Tool) -> Unit,
+    onRecipe: (Recipe) -> Unit,
+    onManageRecipes: () -> Unit,
+    onBack: () -> Unit,
+) {
     BackHandler(onBack = onBack)
     val resolver = LocalContext.current.contentResolver
     val isFile = media.kind != MediaKind.LINK
@@ -99,6 +112,28 @@ fun ToolPickerScreen(media: MediaRef, tools: List<Tool>, onTool: (Tool) -> Unit,
                     Text(name ?: "", style = MaterialTheme.typography.titleMedium, maxLines = 2)
                     Text(media.kind.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+            }
+            if (recipes.isNotEmpty()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Your recipes", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onManageRecipes) { Text("Manage") }
+                }
+                recipes.forEach { recipe ->
+                    Card(
+                        onClick = { onRecipe(recipe) },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                    ) {
+                        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(recipe.name, style = MaterialTheme.typography.titleMedium)
+                                Text(recipe.summary, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+                Text("Tools", style = MaterialTheme.typography.titleSmall)
             }
             if (tools.isEmpty()) {
                 Text("Nothing in this build can handle this yet.", style = MaterialTheme.typography.bodyLarge)

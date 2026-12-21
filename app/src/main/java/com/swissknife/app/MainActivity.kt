@@ -11,7 +11,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.swissknife.app.recipes.RecipeRepository
 import com.swissknife.app.ui.cutout.CutoutScreen
+import com.swissknife.app.ui.recipes.RecipeEditorScreen
+import com.swissknife.app.ui.recipes.RecipeListScreen
+import com.swissknife.app.ui.recipes.RecipeRunScreen
+import com.swissknife.app.ui.tool.ToolArgs
 import com.swissknife.app.ui.settings.SettingsScreen
 import com.swissknife.app.ui.home.HomeScreen
 import com.swissknife.app.ui.picker.ToolPickerScreen
@@ -26,6 +31,7 @@ import javax.inject.Inject
 class MainActivity : ComponentActivity() {
 
     @Inject lateinit var router: ToolRouter
+    @Inject lateinit var recipes: RecipeRepository
 
     /** Survives rotation; plain activity fields would be reset when the activity is recreated. */
     private val main: MainViewModel by viewModels()
@@ -39,20 +45,35 @@ class MainActivity : ComponentActivity() {
         setContent {
             SwissKnifeTheme {
                 val session by main.session.collectAsStateWithLifecycle()
+                val saved by recipes.recipes.collectAsStateWithLifecycle()
+                // Overlays on top of whatever is open; rememberSaveable keeps them across rotation.
                 var settingsOpen by rememberSaveable { mutableStateOf(false) }
+                var recipesOpen by rememberSaveable { mutableStateOf(false) }
+                var editingRecipe by rememberSaveable { mutableStateOf<String?>(null) }
                 val openSettings = { settingsOpen = true }
+                val openRecipes = { recipesOpen = true }
                 val media = session.media
+                val args = media?.let { ToolArgs(it, session.id, session.recipeId, session.run) }
                 when {
                     settingsOpen -> SettingsScreen(onBack = { settingsOpen = false })
-                    media == null -> HomeScreen(onPicked = main::open, onOpenSettings = openSettings)
+                    editingRecipe != null -> RecipeEditorScreen(recipeId = editingRecipe!!, onBack = { editingRecipe = null })
+                    recipesOpen -> RecipeListScreen(onBack = { recipesOpen = false }, onEdit = { editingRecipe = it })
+                    args == null -> HomeScreen(onPicked = main::open, onOpenSettings = openSettings, onOpenRecipes = openRecipes)
+                    session.recipeId != null -> RecipeRunScreen(args, onBack = main::backToPicker, onDone = main::close)
                     session.tool == Tool.TRIM -> TrimScreen(
-                        input = media, session = session.id, onBack = main::backToPicker, onDone = main::close,
+                        args, onBack = main::backToPicker, onDone = main::close, onManageRecipes = openRecipes,
                     )
                     session.tool == Tool.REMOVE_BG -> CutoutScreen(
-                        input = media, session = session.id, onBack = main::backToPicker, onDone = main::close, onOpenSettings = openSettings,
+                        args, onBack = main::backToPicker, onDone = main::close, onOpenSettings = openSettings, onManageRecipes = openRecipes,
                     )
                     else -> ToolPickerScreen(
-                        media = media, tools = router.suggest(media), onTool = main::chooseTool, onBack = main::close,
+                        media = args.input,
+                        tools = router.suggest(args.input),
+                        recipes = recipes.forInput(saved, args.input),
+                        onTool = main::chooseTool,
+                        onRecipe = { main.runRecipe(it.id) },
+                        onManageRecipes = openRecipes,
+                        onBack = main::close,
                     )
                 }
             }

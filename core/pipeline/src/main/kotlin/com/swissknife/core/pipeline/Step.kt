@@ -27,6 +27,14 @@ enum class ReframeMode {
     @SerialName("fit_blur") FIT_BLUR,
 }
 
+/** What goes behind a cut-out subject. */
+@Serializable
+enum class CutoutBackground {
+    @SerialName("transparent") TRANSPARENT,
+    @SerialName("colour") COLOUR,
+    @SerialName("blur") BLUR,
+}
+
 /**
  * One operation in a [Job] or [Recipe]. Serialized polymorphically (`"type": "trim"` etc.)
  * so recipes stay human-readable and editable.
@@ -118,8 +126,25 @@ sealed interface Step {
         override val fusable get() = false
     }
 
+    /**
+     * Cut the subject out of a photo.
+     *
+     * @param hd guided-filter edge refinement at full resolution (Pro)
+     * @param colour ARGB, used when [background] is [CutoutBackground.COLOUR]
+     * @param engineId cutout engine id ("u2net", "mlkit"); null = the build's default. A recipe made with an
+     *  engine this build lacks (ML Kit in the full build) falls back to the default.
+     */
     @Serializable @SerialName("remove_bg")
-    data class RemoveBg(val hd: Boolean = false) : Step {
+    data class RemoveBg(
+        val hd: Boolean = false,
+        val background: CutoutBackground = CutoutBackground.TRANSPARENT,
+        val colour: Int = WHITE,
+        @SerialName("engine_id") val engineId: String? = null,
+    ) : Step {
+        companion object {
+            const val WHITE = -0x1 // 0xFFFFFFFF
+        }
+
         override val engine get() = EngineKind.VISION
         override val fusable get() = false
     }
