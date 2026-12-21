@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity() {
                         input = media, session = session.id, onBack = main::backToPicker, onDone = main::close,
                     )
                     session.tool == Tool.REMOVE_BG -> CutoutScreen(
-                        input = media, onBack = main::backToPicker, onDone = main::close, onOpenSettings = openSettings,
+                        input = media, session = session.id, onBack = main::backToPicker, onDone = main::close, onOpenSettings = openSettings,
                     )
                     else -> ToolPickerScreen(
                         media = media, tools = router.suggest(media), onTool = main::chooseTool, onBack = main::close,

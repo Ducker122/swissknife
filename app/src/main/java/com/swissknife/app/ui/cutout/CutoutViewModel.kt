@@ -106,6 +106,7 @@ class CutoutViewModel @Inject constructor(
 
     // ---- worker-thread state ----
     private var loadedUri: String? = null
+    private var loadedSession: Int? = null
     private var displayName = "image"
     private var source: Bitmap? = null
     private var pw = 0; private var ph = 0
@@ -131,11 +132,21 @@ class CutoutViewModel @Inject constructor(
         }
     }
 
-    fun load(ref: MediaRef) {
-        if (ref.uri == loadedUri) return
+    /**
+     * [session] changes every time a photo is opened, so opening the same photo again starts a fresh
+     * cutout instead of showing the last one. Rotation keeps the same session and the same edit.
+     */
+    fun load(ref: MediaRef, session: Int) {
+        if (ref.uri == loadedUri && session == loadedSession) return
         loadedUri = ref.uri
+        loadedSession = session
         loadJob?.cancel()
-        _ui.update { it.copy(phase = CutoutPhase.LOADING, original = null, preview = null, saved = null, error = null, strokes = 0) }
+        _ui.update {
+            it.copy(
+                phase = CutoutPhase.LOADING, original = null, preview = null, saved = null, savedNote = null,
+                error = null, stats = null, strokes = 0, brushOn = false, bg = BgChoice.TRANSPARENT,
+            )
+        }
         loadJob = launchWork {
             decode(Uri.parse(ref.uri))
             segment()
@@ -277,7 +288,7 @@ class CutoutViewModel @Inject constructor(
 
     fun retry() {
         val uri = loadedUri ?: return
-        if (source == null) { loadedUri = null; load(MediaRef(uri, null)) } else segmentAsync()
+        if (source == null) { val session = loadedSession ?: 0; loadedUri = null; load(MediaRef(uri, null), session) } else segmentAsync()
     }
 
     fun editAgain() = _ui.update { it.copy(phase = CutoutPhase.EDITING, saved = null, savedNote = null) }

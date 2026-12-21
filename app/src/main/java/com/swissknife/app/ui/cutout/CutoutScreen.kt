@@ -11,11 +11,14 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -78,12 +81,13 @@ import kotlin.math.roundToInt
 @Composable
 fun CutoutScreen(
     input: MediaRef,
+    session: Int,
     onBack: () -> Unit,
     onDone: () -> Unit,
     onOpenSettings: () -> Unit,
     vm: CutoutViewModel = hiltViewModel(key = "cutout:" + input.uri),
 ) {
-    LaunchedEffect(input) { vm.load(input) }
+    LaunchedEffect(input, session) { vm.load(input, session) }
     val ui by vm.ui.collectAsStateWithLifecycle()
     BackHandler(onBack = onBack)
 
@@ -100,58 +104,88 @@ fun CutoutScreen(
             )
         },
     ) { padding ->
-        Column(
-            Modifier.padding(padding).fillMaxSize().padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (ui.engines.size > 1 && ui.phase != CutoutPhase.SAVED) {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    ui.engines.forEachIndexed { i, e ->
-                        SegmentedButton(
-                            selected = e.id == ui.engineId,
-                            onClick = { vm.setEngine(e.id) },
-                            enabled = ui.phase == CutoutPhase.EDITING || ui.phase == CutoutPhase.NEEDS_MODEL || ui.phase == CutoutPhase.ERROR,
-                            shape = SegmentedButtonDefaults.itemShape(i, ui.engines.size),
-                        ) { Text(e.label) }
+        BoxWithConstraints(Modifier.padding(padding).fillMaxSize().padding(horizontal = 16.dp)) {
+            // In landscape the controls are taller than the screen, so they go beside the photo
+            // (scrolling on their own) instead of below it, where they left the photo no room.
+            val fullWidth = maxWidth
+            val fullHeight = maxHeight
+            if (fullWidth > fullHeight) {
+                Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Box(Modifier.weight(1f).fillMaxHeight().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                        CutoutArea(ui, vm)
                     }
-                }
-            }
-
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                when (ui.phase) {
-                    CutoutPhase.LOADING -> Busy("Opening photo…")
-                    CutoutPhase.NEEDS_MODEL -> ModelDownloadCard(ui.model, vm::downloadModel, vm::cancelDownload)
-                    CutoutPhase.SEGMENTING -> {
-                        ui.original?.let { CutoutCanvas(it, transparent = false, frame = 0, dim = true) }
-                        Busy("Finding the subject…")
-                    }
-                    CutoutPhase.ERROR -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(ui.error ?: "Something went wrong", color = MaterialTheme.colorScheme.error)
+                    Column(
+                        Modifier.width(minOf(360.dp, fullWidth * 0.45f)).fillMaxHeight().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        EngineRow(ui, vm)
+                        PhaseControls(ui, vm, onDone, scrolls = false)
                         Spacer(Modifier.size(8.dp))
-                        Button(onClick = vm::retry) { Text("Try again") }
-                    }
-                    else -> ui.preview?.let { preview ->
-                        CutoutCanvas(
-                            bitmap = preview,
-                            transparent = ui.bg == BgChoice.TRANSPARENT,
-                            frame = ui.frame,
-                            brush = if (ui.brushOn && ui.phase == CutoutPhase.EDITING) ui.brushSize else null,
-                            onStrokeStart = vm::strokeStart,
-                            onStrokeMove = vm::strokeMove,
-                            onStrokeEnd = vm::strokeEnd,
-                        )
-                        if (ui.phase == CutoutPhase.SAVING) Busy("Saving full resolution…")
                     }
                 }
+            } else {
+                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    EngineRow(ui, vm)
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { CutoutArea(ui, vm) }
+                    // Capped so the photo always keeps at least half the screen.
+                    Box(Modifier.heightIn(max = fullHeight * 0.5f)) { PhaseControls(ui, vm, onDone, scrolls = true) }
+                    Spacer(Modifier.size(8.dp))
+                }
             }
-
-            when (ui.phase) {
-                CutoutPhase.EDITING -> EditControls(ui, vm)
-                CutoutPhase.SAVED -> SavedControls(ui, vm::editAgain, onDone)
-                else -> ui.stats?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            }
-            Spacer(Modifier.size(8.dp))
         }
+    }
+}
+
+@Composable
+private fun EngineRow(ui: CutoutUi, vm: CutoutViewModel) {
+    if (ui.engines.size <= 1 || ui.phase == CutoutPhase.SAVED) return
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+        ui.engines.forEachIndexed { i, e ->
+            SegmentedButton(
+                selected = e.id == ui.engineId,
+                onClick = { vm.setEngine(e.id) },
+                enabled = ui.phase == CutoutPhase.EDITING || ui.phase == CutoutPhase.NEEDS_MODEL || ui.phase == CutoutPhase.ERROR,
+                shape = SegmentedButtonDefaults.itemShape(i, ui.engines.size),
+            ) { Text(e.label) }
+        }
+    }
+}
+
+@Composable
+private fun CutoutArea(ui: CutoutUi, vm: CutoutViewModel) {
+    when (ui.phase) {
+        CutoutPhase.LOADING -> Busy("Opening photo…")
+        CutoutPhase.NEEDS_MODEL -> ModelDownloadCard(ui.model, vm::downloadModel, vm::cancelDownload)
+        CutoutPhase.SEGMENTING -> {
+            ui.original?.let { CutoutCanvas(it, transparent = false, frame = 0, dim = true) }
+            Busy("Finding the subject…")
+        }
+        CutoutPhase.ERROR -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(ui.error ?: "Something went wrong", color = MaterialTheme.colorScheme.error)
+            Spacer(Modifier.size(8.dp))
+            Button(onClick = vm::retry) { Text("Try again") }
+        }
+        else -> ui.preview?.let { preview ->
+            CutoutCanvas(
+                bitmap = preview,
+                transparent = ui.bg == BgChoice.TRANSPARENT,
+                frame = ui.frame,
+                brush = if (ui.brushOn && ui.phase == CutoutPhase.EDITING) ui.brushSize else null,
+                onStrokeStart = vm::strokeStart,
+                onStrokeMove = vm::strokeMove,
+                onStrokeEnd = vm::strokeEnd,
+            )
+            if (ui.phase == CutoutPhase.SAVING) Busy("Saving full resolution…")
+        }
+    }
+}
+
+@Composable
+private fun PhaseControls(ui: CutoutUi, vm: CutoutViewModel, onDone: () -> Unit, scrolls: Boolean) {
+    when (ui.phase) {
+        CutoutPhase.EDITING -> EditControls(ui, vm, scrolls)
+        CutoutPhase.SAVED -> SavedControls(ui, vm::editAgain, onDone)
+        else -> ui.stats?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     }
 }
 
@@ -193,9 +227,9 @@ private fun ModelDownloadCard(state: ModelState?, onDownload: () -> Unit, onCanc
 }
 
 @Composable
-private fun EditControls(ui: CutoutUi, vm: CutoutViewModel) {
+private fun EditControls(ui: CutoutUi, vm: CutoutViewModel, scrolls: Boolean) {
     Column(
-        Modifier.verticalScroll(rememberScrollState()),
+        if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         ui.stats?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
