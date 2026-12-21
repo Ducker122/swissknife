@@ -11,6 +11,7 @@ import com.swissknife.core.pipeline.CropPath
 import com.swissknife.core.pipeline.CropRect
 import com.swissknife.core.pipeline.Planner
 import com.swissknife.core.pipeline.SmartReframe
+import com.swissknife.core.pipeline.SubjectConfidence
 import com.swissknife.app.ui.tool.ToolArgs
 import com.swissknife.app.ui.tool.ToolViewModel
 import com.swissknife.core.pipeline.ExportPreset
@@ -100,6 +101,10 @@ data class SmartPreview(
     val cuts: Int,
     /** Set for Smart zoom. */
     val zoom: Float? = null,
+    /** Smart crop found too little steady subject in the clip: offer alternatives instead of the path. */
+    val lowConfidence: Boolean = false,
+    /** Per-shot result, e.g. "Found a person in 1 of 6 shots (about 7 s)." */
+    val coverageText: String = "",
 )
 
 @HiltViewModel
@@ -166,15 +171,19 @@ class TrimViewModel @Inject constructor(
                 val spec = RenderSpecResolver.resolve(pass, source)
                 val path = checkNotNull(SmartReframe.path(track, spec)) { "Nothing to reframe" }
                 val n = track.samples.size.coerceAtLeast(1)
+                val coverage = SubjectConfidence.coverage(track, spec.smartFacesOnly)
                 SmartPreview(
                     path = path,
                     bounds = spec.smartBounds!!,
                     outputWidth = spec.outputWidth,
                     outputHeight = spec.outputHeight,
-                    subjectShare = track.samples.count { f -> f.detections.any { !spec.smartFacesOnly || it.kind == com.swissknife.core.pipeline.SubjectKind.FACE } } / n.toFloat(),
+                    subjectShare = SubjectConfidence.share(track, spec.smartFacesOnly),
                     faceShare = track.samples.count { f -> f.detections.any { it.kind == com.swissknife.core.pipeline.SubjectKind.FACE } } / n.toFloat(),
                     cuts = track.cutsUs.size,
                     zoom = s.zoom.takeIf { s.effectiveMode == ReframeMode.SMART_ZOOM },
+                    // Smart zoom without a face is a steady centred punch-in, which is fine; only Smart crop is checked.
+                    lowConfidence = s.effectiveMode == ReframeMode.SMART && coverage.isLow,
+                    coverageText = SubjectConfidence.describe(coverage),
                 )
             }.onSuccess { preview ->
                 _state.update { it.copy(phase = TrimUiState.Phase.PREVIEW, smartPreview = preview, analysisProgress = 1f) }
@@ -188,6 +197,14 @@ class TrimViewModel @Inject constructor(
     fun cancelAnalysis() {
         analysis?.cancel()
         _state.update { it.copy(phase = TrimUiState.Phase.READY, analysisProgress = 0f) }
+    }
+
+    /** Low confidence: show the Smart crop preview after all. */
+    fun previewAnyway() = _state.update { s -> s.copy(smartPreview = s.smartPreview?.copy(lowConfidence = false)) }
+
+    /** Low confidence: switch to another reframe mode and go back to the settings to export it. */
+    fun useInstead(mode: ReframeMode) = _state.update {
+        it.copy(phase = TrimUiState.Phase.READY, smartPreview = null, reframeMode = mode)
     }
 
     /** From the preview back to the settings (range, preset, mode). */
@@ -204,7 +221,8 @@ class TrimViewModel @Inject constructor(
             runCatching {
                 val steps = steps(s)
                 val name = (s.preset?.name?.lowercase() ?: "trim") + "_${System.currentTimeMillis()}"
-                executor.run(Job(ref, steps), name) { p ->
+                // Exported from the preview: the user has seen what Smart crop does and chose it.
+                executor.run(Job(ref, steps), name, followAnyway = s.phase == TrimUiState.Phase.PREVIEW) { p ->
                     _state.update { it.copy(progress = p) }
                 }
             }.onSuccess { uri ->

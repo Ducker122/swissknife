@@ -7,6 +7,7 @@ import com.swissknife.core.pipeline.DetectionFilter
 import com.swissknife.core.pipeline.FrameDetections
 import com.swissknife.core.pipeline.RgbFrame
 import com.swissknife.core.pipeline.ShotCutDetector
+import com.swissknife.core.pipeline.SubjectConfidence
 import com.swissknife.core.pipeline.SubjectKind
 import com.swissknife.core.pipeline.SubjectTrack
 import com.swissknife.engine.media.FrameSampler
@@ -84,6 +85,8 @@ class SmartReframeAnalyzer @Inject constructor(@ApplicationContext private val c
                 stats.decodeMs / 1000.0, stats.convertMs / 1000.0, detector.faceMs / 1000.0, detector.personMs / 1000.0, detector.personRuns,
             )
         )
+        Log.i(TAG, "smart analysis: ${SubjectConfidence.describe(SubjectConfidence.coverage(track))} Steady share %.0f%% (needs %.0f%%)".format(
+            SubjectConfidence.coverage(track).share * 100, SubjectConfidence.MIN_STEADY_SHARE * 100))
         track
     }
 

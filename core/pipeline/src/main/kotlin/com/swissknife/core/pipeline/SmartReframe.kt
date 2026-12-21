@@ -73,6 +73,126 @@ object DetectionFilter {
     }
 }
 
+/**
+ * Is there a real subject to follow? Judged per shot from steady appearances: the same subject
+ * (same kind, centre within [SAME_PLACE_REACH] of its size from one sample to the next) seen for
+ * at least [MIN_STEADY_US] in a row. Scattered detections (HUD icons, a first-person hand, a logo)
+ * never form one, so they don't count however many there are, while a vlog that is on camera in
+ * some shots and B-roll in others still counts.
+ *
+ * Smart crop is offered when steady appearances cover at least [MIN_STEADY_SHARE] of the clip.
+ */
+object SubjectConfidence {
+    /** A steady appearance lasts at least this long (source time). */
+    const val MIN_STEADY_US = 1_500_000L
+
+    /** Steady appearances must cover at least this share of the clip. */
+    const val MIN_STEADY_SHARE = 0.15f
+
+    /** "Same place": next centre within this many subject sizes of the previous one. */
+    const val SAME_PLACE_REACH = 0.6f
+
+    /** One missed sample (blink, motion blur) doesn't break an appearance. */
+    const val MAX_MISSED_SAMPLES = 1
+
+    data class Coverage(
+        val shots: Int,
+        val shotsWithSubject: Int,
+        /** Total time covered by steady appearances. */
+        val steadyUs: Long,
+        val share: Float,
+        /** What the steady appearances were (faces, people). */
+        val kinds: Set<SubjectKind>,
+    ) {
+        val isLow get() = share < MIN_STEADY_SHARE
+    }
+
+    /** Share of samples with any subject (raw, for the preview text); [facesOnly] counts faces only. */
+    fun share(track: SubjectTrack, facesOnly: Boolean = false): Float {
+        if (track.samples.isEmpty()) return 0f
+        return track.samples.count { s -> s.detections.any { !facesOnly || it.kind == SubjectKind.FACE } } / track.samples.size.toFloat()
+    }
+
+    fun coverage(track: SubjectTrack, facesOnly: Boolean = false): Coverage {
+        val samples = track.samples.sortedBy { it.timeUs }
+        val clipUs = (track.endUs - track.startUs).coerceAtLeast(1)
+        val cuts = track.cutsUs.filter { it > track.startUs && it < track.endUs }.sorted()
+        val bounds = listOf(track.startUs) + cuts + track.endUs
+        val step = typicalStep(samples)
+        var steadyUs = 0L
+        var withSubject = 0
+        val kinds = mutableSetOf<SubjectKind>()
+        for (i in 0 until bounds.size - 1) {
+            val shot = samples.filter { it.timeUs >= bounds[i] && it.timeUs < bounds[i + 1] }
+            val runs = steadyRuns(shot, facesOnly, step, bounds[i + 1])
+            if (runs.isEmpty()) continue
+            withSubject++
+            kinds += runs.map { it.kind }
+            steadyUs += union(runs.map { it.fromUs to it.toUs })
+        }
+        return Coverage(bounds.size - 1, withSubject, steadyUs, (steadyUs.toDouble() / clipUs).toFloat(), kinds)
+    }
+
+    fun isLow(track: SubjectTrack, facesOnly: Boolean = false) = coverage(track, facesOnly).isLow
+
+    /** Identity equality on purpose: runs are mutated while tracked in sets. */
+    private class Run(val kind: SubjectKind, val fromUs: Long, var toUs: Long, var last: Detection, var lastIndex: Int)
+
+    /** Chains of the same subject in roughly the same place within one shot, at least [MIN_STEADY_US] long. */
+    private fun steadyRuns(shot: List<FrameDetections>, facesOnly: Boolean, step: Long, shotEndUs: Long): List<Run> {
+        val open = mutableListOf<Run>()
+        val done = mutableListOf<Run>()
+        shot.forEachIndexed { i, s ->
+            // Close chains that missed too many samples.
+            open.removeAll { r -> (i - r.lastIndex > MAX_MISSED_SAMPLES + 1).also { if (it) done += r } }
+            val claimed = mutableSetOf<Run>()
+            for (d in s.detections) {
+                if (facesOnly && d.kind != SubjectKind.FACE) continue
+                val run = open.filter { it !in claimed && it.kind == d.kind && near(it.last, d) }
+                    .minByOrNull { hypot(it.last.cx - d.cx, it.last.cy - d.cy) }
+                if (run != null) {
+                    run.last = d; run.lastIndex = i; run.toUs = minOf(s.timeUs + step, shotEndUs)
+                    claimed += run
+                } else {
+                    open += Run(d.kind, s.timeUs, minOf(s.timeUs + step, shotEndUs), d, i).also { claimed += it }
+                }
+            }
+        }
+        done += open
+        return done.filter { it.toUs - it.fromUs >= MIN_STEADY_US }
+    }
+
+    private fun near(a: Detection, b: Detection) = hypot(a.cx - b.cx, a.cy - b.cy) <= SAME_PLACE_REACH * max(max(a.w, a.h), max(b.w, b.h))
+
+    private fun typicalStep(samples: List<FrameDetections>): Long {
+        val gaps = samples.zipWithNext { a, b -> b.timeUs - a.timeUs }.filter { it > 0 }.sorted()
+        return if (gaps.isEmpty()) 200_000L else gaps[gaps.size / 2]
+    }
+
+    private fun union(spans: List<Pair<Long, Long>>): Long {
+        var total = 0L
+        var curStart = Long.MIN_VALUE
+        var curEnd = Long.MIN_VALUE
+        for ((a, b) in spans.sortedBy { it.first }) {
+            if (a > curEnd) { if (curEnd > curStart) total += curEnd - curStart; curStart = a; curEnd = b } else curEnd = max(curEnd, b)
+        }
+        if (curEnd > curStart) total += curEnd - curStart
+        return total
+    }
+
+    /** "Found a person in 1 of 6 shots (about 7 s)." for the preview. */
+    fun describe(c: Coverage): String {
+        val what = when {
+            c.kinds == setOf(SubjectKind.FACE) -> "a face"
+            c.kinds == setOf(SubjectKind.PERSON) -> "a person"
+            else -> "a face or person"
+        }
+        val shots = if (c.shots == 1) "the only shot" else "${c.shotsWithSubject} of ${c.shots} shots"
+        if (c.shotsWithSubject == 0) return if (c.shots == 1) "No steady face or person in the clip." else "No steady face or person in any of the ${c.shots} shots."
+        return "Found $what in $shots (about ${(c.steadyUs + 500_000) / 1_000_000} s)."
+    }
+}
+
 /** Picks the one subject to follow in a frame: faces before people, then the largest / most central, sticking with the previous one. */
 object SubjectPicker {
     /** How much the subject followed so far is favoured over a similar-sized newcomer. */

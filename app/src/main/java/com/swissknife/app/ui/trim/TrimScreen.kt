@@ -15,9 +15,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.Alignment
 import com.swissknife.app.ui.recipes.zoomLabel
 import com.swissknife.core.pipeline.Step
+import com.swissknife.core.pipeline.SubjectConfidence
 import kotlin.math.roundToInt
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -76,7 +78,23 @@ fun TrimScreen(args: ToolArgs, onBack: () -> Unit, onDone: () -> Unit, onManageR
                     Text(state.error ?: "Something went wrong", color = MaterialTheme.colorScheme.error)
                     if (state.durationMs > 0) OutlinedButton(onClick = vm::retry) { Text("Back to editing") }
                 }
-                Phase.PREVIEW -> state.smartPreview?.let { p ->
+                Phase.PREVIEW -> state.smartPreview?.takeIf { it.lowConfidence }?.let { p ->
+                    Text("Smart crop", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Couldn't find a person to follow. This looks like gameplay or a screen recording.",
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    Text(p.coverageText, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Smart crop needs someone on screen steadily for at least %.0f%% of the clip; otherwise it would mostly sit in the centre and jump now and then."
+                            .format(SubjectConfidence.MIN_STEADY_SHARE * 100),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Button(onClick = { vm.useInstead(ReframeMode.CROP) }, modifier = Modifier.fillMaxWidth()) { Text("Use centre crop") }
+                    OutlinedButton(onClick = { vm.useInstead(ReframeMode.FIT_BLUR) }, modifier = Modifier.fillMaxWidth()) { Text("Use Fit + blur") }
+                    TextButton(onClick = vm::previewAnyway, modifier = Modifier.fillMaxWidth()) { Text("Preview Smart crop anyway") }
+                    TextButton(onClick = vm::backToEditing, modifier = Modifier.fillMaxWidth()) { Text("Back to settings") }
+                } ?: state.smartPreview?.let { p ->
                     Text(if (p.zoom != null) "Smart zoom preview" else "Smart crop preview", style = MaterialTheme.typography.titleSmall)
                     SmartCropPreview(args.input.uri, state.startMs, state.endMs, p)
                     Text(

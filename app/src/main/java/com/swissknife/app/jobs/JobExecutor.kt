@@ -9,6 +9,8 @@ import com.swissknife.core.pipeline.Job
 import com.swissknife.core.pipeline.Planner
 import com.swissknife.core.pipeline.ReframeMode
 import com.swissknife.core.pipeline.Step
+import com.swissknife.core.pipeline.SubjectConfidence
+import android.util.Log
 import com.swissknife.engine.media.Media3Engine
 import com.swissknife.engine.media.MediaProbe
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -31,7 +33,11 @@ class JobExecutor @Inject constructor(
     private val analyzer: SmartReframeAnalyzer,
     private val entitlements: Entitlements,
 ) {
-    suspend fun run(job: Job, displayName: String, onProgress: (Float) -> Unit = {}): Uri {
+    /**
+     * @param followAnyway export Smart crop as planned even when it found little to follow (the user
+     *  saw the preview and chose it); otherwise such clips get a steady centre crop.
+     */
+    suspend fun run(job: Job, displayName: String, followAnyway: Boolean = false, onProgress: (Float) -> Unit = {}): Uri {
         val passes = Planner.plan(if (entitlements.isPro) job else job.withoutSmartCrop())
         val workDir = File(context.cacheDir, "jobs/${job.id}").apply { mkdirs() }
         try {
@@ -54,7 +60,12 @@ class JobExecutor @Inject constructor(
                                 onProgress((i + a * share) / passes.size)
                             }
                         }
-                        media3.execute(pass, input, out, subjects) { p -> onProgress((i + share + p * (1 - share)) / passes.size) }
+                        // A recipe can't ask: with no real subject for most of the clip, Smart crop exports a steady centre crop.
+                        val coverage = subjects?.takeIf { pass.steps.any { it is Step.Reframe && it.mode == ReframeMode.SMART } }
+                            ?.let { SubjectConfidence.coverage(it) }
+                        val lowConfidence = !followAnyway && coverage?.isLow == true
+                        if (lowConfidence) Log.i("SwissKnife/Reframe", "smart crop: ${SubjectConfidence.describe(coverage!!)} Steady share %.0f%%, exporting a centre crop".format(coverage.share * 100))
+                        media3.execute(pass, input, out, subjects.takeUnless { lowConfidence }) { p -> onProgress((i + share + p * (1 - share)) / passes.size) }
                     }
                     else -> throw UnsupportedOperationException("${pass.engine} engine not implemented yet")
                 }

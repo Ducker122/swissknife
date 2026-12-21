@@ -228,6 +228,92 @@ class SmartReframeTest {
         assertTrue(crop.at(2_000_000).first > 0.6f)
     }
 
+    private fun assertNear(expected: Long, actual: Long, tolerance: Long) =
+        assertTrue(abs(expected - actual) <= tolerance, "expected $expected ± $tolerance, got $actual")
+
+    private fun person(x: Float, y: Float = 0.5f) = Detection(x, y, 0.2f, 0.6f, 0.9f, SubjectKind.PERSON)
+
+    /** Samples every 200 ms over [seconds], cuts every [shotSeconds]. */
+    private fun shots(seconds: Int, shotSeconds: Int, subject: (shot: Int, t: Long) -> List<Detection>) =
+        track(seconds.toFloat(), cuts = (1 until seconds / shotSeconds).map { it * shotSeconds * 1_000_000L }) { t ->
+            subject((t / (shotSeconds * 1_000_000L)).toInt(), t)
+        }
+
+    @Test fun `a vlog on camera in some shots and B-roll in others is not flagged`() {
+        // 10 shots of 3 s; the speaker is in 4 of them, B-roll (nothing) in the rest.
+        val vlog = shots(30, 3) { shot, _ -> if (shot in setOf(0, 3, 4, 8)) listOf(face(0.45f)) else emptyList() }
+        val c = SubjectConfidence.coverage(vlog)
+        assertEquals(10, c.shots)
+        assertEquals(4, c.shotsWithSubject)
+        assertNear(12_000_000L, c.steadyUs, 300_000L)
+        assertTrue(!c.isLow)
+        assertEquals("Found a face in 4 of 10 shots (about 12 s).", SubjectConfidence.describe(c))
+    }
+
+    @Test fun `gameplay with flickers and a short kill-cam is flagged`() {
+        val rnd = Random(21)
+        // 73 s, cuts at 25 s and 50 s, then a kill-cam at 66.5-70 s; HUD/hand flickers scattered everywhere.
+        val t = track(73f, cuts = listOf(25_000_000L, 50_000_000L, 66_500_000L)) { tt ->
+            when {
+                tt in 66_500_000 until 70_000_000 -> listOf(person(0.55f))
+                rnd.nextFloat() < 0.15f -> listOf(person(rnd.nextFloat(), rnd.nextFloat()))
+                else -> emptyList()
+            }
+        }
+        val c = SubjectConfidence.coverage(t)
+        assertEquals(4, c.shots)
+        assertEquals(1, c.shotsWithSubject)
+        assertNear(3_500_000L, c.steadyUs, 300_000L)
+        assertTrue(c.isLow)
+        assertEquals("Found a person in 1 of 4 shots (about 4 s).", SubjectConfidence.describe(c))
+    }
+
+    @Test fun `one long subject shot in an otherwise empty clip counts`() {
+        // 40 s, cuts at 10 s and 18 s; a person only in the 8 s middle shot (20% of the clip).
+        val t = track(40f, cuts = listOf(10_000_000L, 18_000_000L)) { tt -> if (tt in 10_000_000 until 18_000_000) listOf(person(0.3f)) else emptyList() }
+        val c = SubjectConfidence.coverage(t)
+        assertEquals(1, c.shotsWithSubject)
+        assertEquals(0.2f, c.share, 0.01f)
+        assertTrue(!c.isLow)
+    }
+
+    @Test fun `several short different flickers in a row are not a steady subject`() {
+        // A detection in EVERY sample for 10 s, but each in a different place: never the same subject twice.
+        val places = listOf(0.1f, 0.8f, 0.35f, 0.65f, 0.2f, 0.9f, 0.5f)
+        val t = track(10f) { tt -> val i = (tt / stepUs).toInt(); listOf(face(places[i % places.size], y = if (i % 2 == 0) 0.2f else 0.8f, size = 0.08f)) }
+        assertEquals(1f, SubjectConfidence.share(t), 0f) // the raw count would call this 100%
+        val c = SubjectConfidence.coverage(t)
+        assertEquals(0L, c.steadyUs)
+        assertTrue(c.isLow)
+        assertEquals("No steady face or person in the clip.", SubjectConfidence.describe(c))
+    }
+
+    @Test fun `an appearance must last the minimum, and one missed sample doesn't break it`() {
+        fun steadyFor(ms: Long, gapAt: Long? = null) = SubjectConfidence.coverage(
+            track(10f) { tt -> if (tt < ms * 1000 && tt != gapAt) listOf(face(0.5f)) else emptyList() }
+        ).steadyUs
+        assertEquals(0L, steadyFor(1_200)) // 6 samples = 1.2 s: too short
+        assertTrue(steadyFor(1_600) >= SubjectConfidence.MIN_STEADY_US)
+        assertTrue(steadyFor(3_000, gapAt = 1_000_000) >= 2_800_000L)
+        // Moving steadily (a walk across the frame) is still the same subject.
+        val walk = track(4f) { tt -> listOf(person(0.2f + 0.15f * tt / 1_000_000f)) }
+        assertNear(4_000_000L, SubjectConfidence.coverage(walk).steadyUs, 200_000L)
+    }
+
+    @Test fun `steady coverage threshold sits at 15 percent of the clip`() {
+        fun clip(subjectSeconds: Int) = track(20f) { tt -> if (tt < subjectSeconds * 1_000_000L) listOf(face(0.5f)) else emptyList() }
+        assertTrue(SubjectConfidence.coverage(clip(2)).isLow)   // 10%
+        assertTrue(!SubjectConfidence.coverage(clip(3)).isLow)  // 15%
+        assertEquals(0.15f, SubjectConfidence.MIN_STEADY_SHARE)
+        assertEquals(1_500_000L, SubjectConfidence.MIN_STEADY_US)
+    }
+
+    @Test fun `people count for smart crop but not for smart zoom`() {
+        val bodies = track(10f) { listOf(person(0.5f)) }
+        assertTrue(!SubjectConfidence.isLow(bodies))
+        assertTrue(SubjectConfidence.isLow(bodies, facesOnly = true))
+    }
+
     @Test fun `crop path holds until a cut and interpolates smoothly within a shot`() {
         val path = CropPath(
             listOf(PathKey(0, 0.3f, 0.5f), PathKey(1_000_000, 0.4f, 0.5f), PathKey(2_000_000, 0.7f, 0.5f, cut = true), PathKey(3_000_000, 0.7f, 0.5f)),

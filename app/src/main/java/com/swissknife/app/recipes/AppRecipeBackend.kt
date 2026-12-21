@@ -33,7 +33,7 @@ class AppRecipeBackend @Inject constructor(
     }
 
     override suspend fun exportVideo(job: Job, displayName: String, onProgress: (Float) -> Unit): RecipeOutput {
-        val uri = executor.run(job, displayName, onProgress)
+        val uri = executor.run(job, displayName, onProgress = onProgress)
         val bytes = withContext(Dispatchers.IO) {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
                 if (c.moveToFirst()) c.getLong(0) else null
