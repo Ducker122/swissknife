@@ -55,12 +55,19 @@ data class TrimUiState(
 
     val durationMs get() = source?.durationMs ?: 0
 
-    /** Show the Crop / Fit / Fit + blur choice only when the preset changes the aspect ratio. */
-    val showReframeChoice: Boolean
+    /** The reframe switch is shown for every preset with a fixed shape (e.g. 9:16), even when it has nothing to do. */
+    val showReframeChoice: Boolean get() = source != null && preset?.aspect != null
+
+    /** The video's displayed shape differs from the preset's, so the reframe mode matters. */
+    val reframeNeeded: Boolean
         get() = source != null && preset?.needsReframe(source.width, source.height) == true
 
+    /** Shown under a disabled switch: the video already has the preset's shape. */
+    val reframeNote: String?
+        get() = preset?.aspect?.takeIf { showReframeChoice && !reframeNeeded }?.let { "Already ${it.width}:${it.height}, no reframe needed" }
+
     /** Smart crop is chosen and matters: export goes through analysis and preview first. */
-    val smartActive: Boolean get() = showReframeChoice && reframeMode == ReframeMode.SMART
+    val smartActive: Boolean get() = reframeNeeded && reframeMode == ReframeMode.SMART
 
     /** Warning when the preset's size cap will force a low bitrate for the selected range. */
     val qualityHint: SizeQualityHint?

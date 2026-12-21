@@ -75,10 +75,10 @@ class SmartReframeAnalyzer @Inject constructor(@ApplicationContext private val c
         val people = samples.count { s -> s.detections.isNotEmpty() && s.detections.none { it.kind == SubjectKind.FACE } }
         Log.i(
             TAG,
-            "smart analysis: %.1f s for %.1f s of %dx%d video (rot %d) = %.1f s per minute; %d frames, %d samples (%d with faces, %d people only, %d empty), %d cuts; decode %.1f s, faces %.1f s, people %.1f s (%d runs)".format(
+            "smart analysis: %.1f s for %.1f s of %dx%d video (rot %d) = %.1f s per minute; %d frames, %d samples (%d with faces, %d people only, %d empty), %d cuts; decode %.1f s, to RGB %.1f s, faces %.1f s, people %.1f s (%d runs)".format(
                 ms / 1000.0, seconds, stats.width, stats.height, stats.rotation, ms / 1000.0 / seconds * 60,
                 stats.frames, stats.samples, faces, people, samples.size - faces - people, cuts.cuts.size,
-                stats.decodeMs / 1000.0, detector.faceMs / 1000.0, detector.personMs / 1000.0, detector.personRuns,
+                stats.decodeMs / 1000.0, stats.convertMs / 1000.0, detector.faceMs / 1000.0, detector.personMs / 1000.0, detector.personRuns,
             )
         )
         track

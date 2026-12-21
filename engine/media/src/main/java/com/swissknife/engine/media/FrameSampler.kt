@@ -7,6 +7,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
+import com.swissknife.core.pipeline.DisplayGeometry
 import com.swissknife.core.pipeline.RgbFrame
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -31,7 +32,7 @@ class FrameSampler(private val context: Context) {
         fun onProgress(fraction: Float) {}
     }
 
-    data class Stats(val frames: Int, val samples: Int, val decodeMs: Long, val width: Int, val height: Int, val rotation: Int)
+    data class Stats(val frames: Int, val samples: Int, val decodeMs: Long, val convertMs: Long, val width: Int, val height: Int, val rotation: Int)
 
     /**
      * Visits frames with presentation time in [startUs, endUs). Samples have [sampleShortSide]
@@ -48,6 +49,9 @@ class FrameSampler(private val context: Context) {
             extractor.selectTrack(track)
             val format = extractor.getTrackFormat(track)
             val rotation = if (format.containsKey(KEY_ROTATION)) format.getInteger(KEY_ROTATION) else 0
+            val pixelAspect = if (format.containsKey("sar-width") && format.containsKey("sar-height")) {
+                format.getInteger("sar-width").toDouble() / format.getInteger("sar-height").coerceAtLeast(1)
+            } else 1.0
             val mime = format.getString(MediaFormat.KEY_MIME)!!
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
             codec = MediaCodec.createDecoderByType(mime).apply { configure(format, null, null, 0); start() }
@@ -61,6 +65,7 @@ class FrameSampler(private val context: Context) {
             var h = 0
             val t0 = System.nanoTime()
             var detectNs = 0L
+            var convertNs = 0L
             val span = (endUs - startUs).coerceAtLeast(1)
             while (true) {
                 coroutineContext.ensureActive()
@@ -90,7 +95,9 @@ class FrameSampler(private val context: Context) {
                         frames++
                         if (visitor.onFrame(t, thumbnail(image))) {
                             val s0 = System.nanoTime()
-                            visitor.onSample(t, sample(image, rotation, sampleShortSide))
+                            val frame = sample(image, rotation, pixelAspect, sampleShortSide)
+                            convertNs += System.nanoTime() - s0
+                            visitor.onSample(t, frame)
                             detectNs += System.nanoTime() - s0
                             samples++
                         }
@@ -102,7 +109,7 @@ class FrameSampler(private val context: Context) {
                 if (eos || t >= endUs) break
             }
             visitor.onProgress(1f)
-            Stats(frames, samples, (System.nanoTime() - t0 - detectNs) / 1_000_000, w, h, rotation)
+            Stats(frames, samples, (System.nanoTime() - t0 - detectNs) / 1_000_000, convertNs / 1_000_000, w, h, rotation)
         } finally {
             runCatching { codec?.stop() }
             codec?.release()
@@ -137,41 +144,55 @@ class FrameSampler(private val context: Context) {
         return out
     }
 
-    /** Small RGB picture, rotated to display orientation (nearest-neighbour from the YUV planes). */
-    private fun sample(image: Image, rotation: Int, shortSide: Int): RgbFrame {
+    /**
+     * Small RGB picture in display orientation and shape (rotation and pixel aspect applied),
+     * nearest-neighbour from the YUV planes. Index maps are built per output row/column so the
+     * per-pixel work is three buffer reads and integer maths, no allocation.
+     */
+    private fun sample(image: Image, rotation: Int, pixelAspect: Double, shortSide: Int): RgbFrame {
         val crop = image.cropRect
         val cw = crop.width()
         val ch = crop.height()
-        val rotated = rotation % 180 != 0
-        val dispW = if (rotated) ch else cw
-        val dispH = if (rotated) cw else ch
-        val scale = (shortSide.toFloat() / minOf(dispW, dispH)).coerceAtMost(1f)
-        val ow = max(1, (dispW * scale).roundToInt())
-        val oh = max(1, (dispH * scale).roundToInt())
+        val rot = DisplayGeometry.normaliseRotation(rotation)
+        val display = DisplayGeometry.displaySize(cw, ch, rot, pixelAspect)
+        val scale = (shortSide.toFloat() / minOf(display.width, display.height)).coerceAtMost(1f)
+        val ow = max(1, (display.width * scale).roundToInt())
+        val oh = max(1, (display.height * scale).roundToInt())
+        // Display axes in coded pixels: for a quarter turn, display x runs along coded y.
+        val swapped = rot % 180 != 0
+        val alongX = if (swapped) ch else cw
+        val alongY = if (swapped) cw else ch
+        val dxs = IntArray(ow) { ((it + 0.5f) / ow * alongX).toInt().coerceIn(0, alongX - 1) }
+        val dys = IntArray(oh) { ((it + 0.5f) / oh * alongY).toInt().coerceIn(0, alongY - 1) }
         val out = IntArray(ow * oh)
-        val (yP, uP, vP) = image.planes.let { Triple(it[0], it[1], it[2]) }
+        val planes = image.planes
+        val yP = planes[0]; val uP = planes[1]; val vP = planes[2]
         val yB = yP.buffer; val uB = uP.buffer; val vB = vP.buffer
+        val yRow = yP.rowStride; val yPix = yP.pixelStride
+        val uRow = uP.rowStride; val uPix = uP.pixelStride
+        val vRow = vP.rowStride; val vPix = vP.pixelStride
         for (oy in 0 until oh) {
+            val dy = dys[oy]
             for (ox in 0 until ow) {
-                // Display pixel → coded pixel.
-                val dx = ((ox + 0.5f) / ow * dispW).toInt().coerceIn(0, dispW - 1)
-                val dy = ((oy + 0.5f) / oh * dispH).toInt().coerceIn(0, dispH - 1)
-                val (cx, cy) = when ((rotation % 360 + 360) % 360) {
-                    90 -> dy to (ch - 1 - dx)
-                    180 -> (cw - 1 - dx) to (ch - 1 - dy)
-                    270 -> (cw - 1 - dy) to dx
-                    else -> dx to dy
+                val dx = dxs[ox]
+                val cx: Int
+                val cy: Int
+                when (rot) {
+                    90 -> { cx = dy; cy = ch - 1 - dx }
+                    180 -> { cx = cw - 1 - dx; cy = ch - 1 - dy }
+                    270 -> { cx = cw - 1 - dy; cy = dx }
+                    else -> { cx = dx; cy = dy }
                 }
                 val x = crop.left + cx
                 val y = crop.top + cy
-                val yy = (yB.get(y * yP.rowStride + x * yP.pixelStride).toInt() and 0xFF) - 16
-                val u = (uB.get((y / 2) * uP.rowStride + (x / 2) * uP.pixelStride).toInt() and 0xFF) - 128
-                val v = (vB.get((y / 2) * vP.rowStride + (x / 2) * vP.pixelStride).toInt() and 0xFF) - 128
-                // BT.601 limited range.
-                val c = 1.164f * yy
-                val r = (c + 1.596f * v).toInt().coerceIn(0, 255)
-                val g = (c - 0.392f * u - 0.813f * v).toInt().coerceIn(0, 255)
-                val b = (c + 2.017f * u).toInt().coerceIn(0, 255)
+                val yy = (yB.get(y * yRow + x * yPix).toInt() and 0xFF) - 16
+                val u = (uB.get((y shr 1) * uRow + (x shr 1) * uPix).toInt() and 0xFF) - 128
+                val v = (vB.get((y shr 1) * vRow + (x shr 1) * vPix).toInt() and 0xFF) - 128
+                // BT.601 limited range, fixed point (x1024).
+                val c = 1192 * yy
+                val r = ((c + 1634 * v) shr 10).coerceIn(0, 255)
+                val g = ((c - 401 * u - 833 * v) shr 10).coerceIn(0, 255)
+                val b = ((c + 2066 * u) shr 10).coerceIn(0, 255)
                 out[oy * ow + ox] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
             }
         }

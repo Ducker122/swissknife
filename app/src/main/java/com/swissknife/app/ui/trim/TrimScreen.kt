@@ -109,6 +109,9 @@ fun TrimScreen(args: ToolArgs, onBack: () -> Unit, onDone: () -> Unit, onManageR
                         Text("Length ${formatMs(state.endMs - state.startMs)}")
                         Text(formatMs(state.endMs))
                     }
+                    state.source?.let { src ->
+                        Text("Video ${src.width} × ${src.height} as shown", style = MaterialTheme.typography.bodySmall)
+                    }
                     Text("Export for", style = MaterialTheme.typography.titleSmall)
                     Row(
                         Modifier.horizontalScroll(rememberScrollState()),
@@ -129,11 +132,12 @@ fun TrimScreen(args: ToolArgs, onBack: () -> Unit, onDone: () -> Unit, onManageR
                                     selected = state.reframeMode == mode,
                                     onClick = { vm.setReframeMode(mode) },
                                     shape = SegmentedButtonDefaults.itemShape(i, modes.size),
-                                    enabled = state.phase == Phase.READY && (mode != ReframeMode.SMART || state.isPro),
+                                    enabled = state.phase == Phase.READY && state.reframeNeeded && (mode != ReframeMode.SMART || state.isPro),
                                 ) { Text(if (mode == ReframeMode.SMART && !state.isPro) "Smart (Pro)" else mode.label, maxLines = 1) }
                             }
                         }
-                        if (state.reframeMode == ReframeMode.SMART) {
+                        state.reframeNote?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        if (state.reframeNeeded && state.reframeMode == ReframeMode.SMART) {
                             Text(
                                 "Follows faces (or people when there's no face) and jumps with the video's own cuts. " +
                                     "The clip is analysed on your phone first, then you can preview it.",

@@ -5,8 +5,19 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** Facts about the input that geometry and bitrate decisions need. Width/height are in display orientation. */
-data class SourceInfo(val width: Int, val height: Int, val durationMs: Long, val hasAudio: Boolean = true) {
+/**
+ * Facts about the input that geometry and bitrate decisions need. Width/height are the displayed
+ * size (pixel aspect ratio and rotation applied, see [DisplayGeometry]); [rotation] and
+ * [pixelAspect] are what the file says, for code that reads raw frames.
+ */
+data class SourceInfo(
+    val width: Int,
+    val height: Int,
+    val durationMs: Long,
+    val hasAudio: Boolean = true,
+    val rotation: Int = 0,
+    val pixelAspect: Double = 1.0,
+) {
     init { require(width > 0 && height > 0) { "Bad source size ${width}x$height" } }
 }
 
