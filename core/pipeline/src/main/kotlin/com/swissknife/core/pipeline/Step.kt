@@ -25,6 +25,15 @@ enum class ReframeMode {
 
     /** Show the whole picture over a blurred, zoomed-in copy of itself. */
     @SerialName("fit_blur") FIT_BLUR,
+
+    /**
+     * Crop that follows the subject (faces, else people) over time, with a calm camera path and
+     * jumps at shot cuts. Needs an analysis pass before export (Pro).
+     */
+    @SerialName("smart") SMART;
+
+    /** Modes that fill the frame by cropping (static or moving). */
+    val crops get() = this == CROP || this == SMART
 }
 
 /** What goes behind a cut-out subject. */

@@ -27,7 +27,9 @@ import com.swissknife.core.pipeline.Pass
 import com.swissknife.core.pipeline.ReframeMode
 import com.swissknife.core.pipeline.RenderSpec
 import com.swissknife.core.pipeline.RenderSpecResolver
+import com.swissknife.core.pipeline.SmartReframe
 import com.swissknife.core.pipeline.SourceInfo
+import com.swissknife.core.pipeline.SubjectTrack
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -48,10 +50,17 @@ import kotlin.coroutines.resumeWithException
 @androidx.annotation.OptIn(UnstableApi::class)
 class Media3Engine(private val context: Context) {
 
-    suspend fun execute(pass: Pass, inputUri: String, output: File, onProgress: (Float) -> Unit = {}): File {
+    /**
+     * [subjects] is the smart-crop analysis of this pass's input (see [com.swissknife.core.pipeline.ReframeMode.SMART]);
+     * without it a smart crop falls back to a centred crop.
+     */
+    suspend fun execute(pass: Pass, inputUri: String, output: File, subjects: SubjectTrack? = null, onProgress: (Float) -> Unit = {}): File {
         val source = MediaProbe.probe(context, inputUri)
         var spec = RenderSpecResolver.resolve(pass, source)
-        export(spec, inputUri, output, onProgress)
+        val smart = subjects?.let { SmartReframe.path(it, spec) }
+        if (spec.smartBounds != null && smart == null) Log.w(TAG, "smart crop without analysis: using a centred crop")
+        val effectFor = { smart?.let { SmartCropTransformation(it, spec.smartBounds!!, spec.clip?.startMs?.times(1000) ?: 0) } }
+        export(spec, inputUri, output, effectFor(), onProgress)
         var stats = measure(output, spec)
 
         // Hardware encoders treat bitrate as a target, not a ceiling (especially at low bitrates).
@@ -64,7 +73,7 @@ class Media3Engine(private val context: Context) {
             if (next == null || retries >= MAX_SIZE_RETRIES) throw sizeCapFailure(target, spec, stats)
             retries++
             spec = spec.copy(videoBitrate = next)
-            export(spec, inputUri, output, onProgress)
+            export(spec, inputUri, output, effectFor(), onProgress)
             stats = measure(output, spec)
         }
         return output
@@ -116,7 +125,7 @@ class Media3Engine(private val context: Context) {
         TrackStats(video, audio, file.length())
     }
 
-    private suspend fun export(spec: RenderSpec, inputUri: String, output: File, onProgress: (Float) -> Unit) =
+    private suspend fun export(spec: RenderSpec, inputUri: String, output: File, smartCrop: SmartCropTransformation?, onProgress: (Float) -> Unit) =
         withContext(Dispatchers.Main) { // Transformer must be driven from a Looper thread
             output.delete()
 
@@ -139,7 +148,9 @@ class Media3Engine(private val context: Context) {
             spec.maxFrameRate?.let { videoEffects += FrameDropEffect.createDefaultFrameDropEffect(it.toFloat()) }
             if (spec.transformsFrame) {
                 val c = spec.crop
-                if (!c.isFull) {
+                if (smartCrop != null) {
+                    videoEffects += smartCrop // moving window, same size as the static crop
+                } else if (!c.isFull) {
                     // Media3 Crop takes NDC: x,y in [-1, 1], y pointing up.
                     videoEffects += Crop(
                         /* left = */ (c.left * 2 - 1).toFloat(),
@@ -151,7 +162,7 @@ class Media3Engine(private val context: Context) {
                 val pad = spec.padding
                 videoEffects += when (pad?.mode) {
                     // Exact even output size; aspect already matches the crop, so stretch is distortion-free.
-                    null, ReframeMode.CROP -> Presentation.createForWidthAndHeight(
+                    null, ReframeMode.CROP, ReframeMode.SMART -> Presentation.createForWidthAndHeight(
                         spec.outputWidth, spec.outputHeight, Presentation.LAYOUT_STRETCH_TO_FIT,
                     )
                     // Scale the whole picture into the frame; Media3 fills the rest with black.

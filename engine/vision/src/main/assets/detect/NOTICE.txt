@@ -1,0 +1,23 @@
+Smart-crop detector models bundled with SwissKnife
+
+1. blaze_face_short_range.tflite
+   MediaPipe Face Detector, BlazeFace (short range), float16.
+   Source: https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/latest/blaze_face_short_range.tflite
+   SHA-256: b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f
+   Licence: Apache License, Version 2.0 (per the MediaPipe BlazeFace model card).
+   Reference: V. Bazarevsky et al., "BlazeFace: Sub-millisecond Neural Face Detection on Mobile GPUs", CVPR Workshops 2019.
+   Used only to find where faces are so the crop can follow them. Not used for recognising or identifying anyone.
+
+2. efficientdet_lite0_int8.tflite
+   MediaPipe Object Detector, EfficientDet-Lite0, int8 (COCO classes; only "person" is used).
+   Source: https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/latest/efficientdet_lite0.tflite
+   SHA-256: 0720bf247bd76e6594ea28fa9c6f7c5242be774818997dbbeffc4da460c723bb
+   Licence: Apache License, Version 2.0.
+
+Copyright Google LLC. Licensed under the Apache License, Version 2.0 (the "License");
+you may not use these files except in compliance with the License. You may obtain a copy at
+    http://www.apache.org/licenses/LICENSE-2.0
+Unless required by applicable law or agreed to in writing, software distributed under the
+License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+either express or implied. See the License for the specific language governing permissions
+and limitations under the License.

@@ -2,11 +2,15 @@ package com.swissknife.app.jobs
 
 import android.content.Context
 import android.net.Uri
+import com.swissknife.app.cutout.Entitlements
+import com.swissknife.app.reframe.SmartReframeAnalyzer
 import com.swissknife.core.pipeline.EngineKind
 import com.swissknife.core.pipeline.Job
 import com.swissknife.core.pipeline.Planner
+import com.swissknife.core.pipeline.ReframeMode
 import com.swissknife.core.pipeline.Step
 import com.swissknife.engine.media.Media3Engine
+import com.swissknife.engine.media.MediaProbe
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import javax.inject.Inject
@@ -24,9 +28,11 @@ class JobExecutor @Inject constructor(
     @ApplicationContext private val context: Context,
     private val media3: Media3Engine,
     private val saver: MediaStoreSaver,
+    private val analyzer: SmartReframeAnalyzer,
+    private val entitlements: Entitlements,
 ) {
     suspend fun run(job: Job, displayName: String, onProgress: (Float) -> Unit = {}): Uri {
-        val passes = Planner.plan(job)
+        val passes = Planner.plan(if (entitlements.isPro) job else job.withoutSmartCrop())
         val workDir = File(context.cacheDir, "jobs/${job.id}").apply { mkdirs() }
         try {
             var input = job.input.uri
@@ -35,7 +41,21 @@ class JobExecutor @Inject constructor(
                 val audioOnly = pass.steps.any { it is Step.ExtractAudio }
                 val out = File(workDir, "pass$i.${if (audioOnly) "m4a" else "mp4"}")
                 when (pass.engine) {
-                    EngineKind.MEDIA3 -> media3.execute(pass, input, out) { p -> onProgress((i + p) / passes.size) }
+                    EngineKind.MEDIA3 -> {
+                        // Smart crop needs the subject analysis; the Trim preview usually ran it already (cached).
+                        val smart = pass.steps.any { it is Step.Reframe && it.mode == ReframeMode.SMART }
+                        val range = Planner.effectiveTrim(pass.steps)
+                        val cached = if (smart) analyzer.cached(input, range?.startMs ?: 0, range?.endMs ?: -1) else null
+                        val share = if (smart && cached == null) 0.5f else 0f
+                        val subjects = when {
+                            !smart -> null
+                            cached != null -> cached
+                            else -> analyzer.analyze(input, range?.startMs ?: 0, range?.endMs?.let { minOf(it, probeMs(input)) }) { a ->
+                                onProgress((i + a * share) / passes.size)
+                            }
+                        }
+                        media3.execute(pass, input, out, subjects) { p -> onProgress((i + share + p * (1 - share)) / passes.size) }
+                    }
                     else -> throw UnsupportedOperationException("${pass.engine} engine not implemented yet")
                 }
                 input = Uri.fromFile(out).toString()
@@ -48,4 +68,11 @@ class JobExecutor @Inject constructor(
             workDir.deleteRecursively()
         }
     }
+
+    private suspend fun probeMs(uri: String) = MediaProbe.probe(context, uri).durationMs
+
+    /** Without Pro a smart crop (e.g. in a shared recipe) runs as a plain centred crop. */
+    private fun Job.withoutSmartCrop() = copy(steps = steps.map { s ->
+        if (s is Step.Reframe && s.mode == ReframeMode.SMART) s.copy(mode = ReframeMode.CROP) else s
+    })
 }

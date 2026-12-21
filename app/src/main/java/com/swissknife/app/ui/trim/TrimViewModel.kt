@@ -4,7 +4,13 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.viewModelScope
+import com.swissknife.app.cutout.Entitlements
 import com.swissknife.app.jobs.JobExecutor
+import com.swissknife.app.reframe.SmartReframeAnalyzer
+import com.swissknife.core.pipeline.CropPath
+import com.swissknife.core.pipeline.CropRect
+import com.swissknife.core.pipeline.Planner
+import com.swissknife.core.pipeline.SmartReframe
 import com.swissknife.app.ui.tool.ToolArgs
 import com.swissknife.app.ui.tool.ToolViewModel
 import com.swissknife.core.pipeline.ExportPreset
@@ -20,6 +26,7 @@ import com.swissknife.engine.media.MediaProbe
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job as CoroutineJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -36,11 +43,15 @@ data class TrimUiState(
     /** Null = keep the original format (plain trim). */
     val preset: ExportPreset? = null,
     val reframeMode: ReframeMode = ReframeMode.CROP,
+    val isPro: Boolean = false,
+    /** Smart crop: analysis progress, then the planned camera path to preview. */
+    val analysisProgress: Float = 0f,
+    val smartPreview: SmartPreview? = null,
     val output: Uri? = null,
     val outputBytes: Long? = null,
     val error: String? = null,
 ) {
-    enum class Phase { LOADING, READY, EXPORTING, DONE, ERROR }
+    enum class Phase { LOADING, READY, ANALYSING, PREVIEW, EXPORTING, DONE, ERROR }
 
     val durationMs get() = source?.durationMs ?: 0
 
@@ -48,32 +59,52 @@ data class TrimUiState(
     val showReframeChoice: Boolean
         get() = source != null && preset?.needsReframe(source.width, source.height) == true
 
+    /** Smart crop is chosen and matters: export goes through analysis and preview first. */
+    val smartActive: Boolean get() = showReframeChoice && reframeMode == ReframeMode.SMART
+
     /** Warning when the preset's size cap will force a low bitrate for the selected range. */
     val qualityHint: SizeQualityHint?
         get() = preset?.maxSizeBytes?.let { RenderSpecResolver.sizeQualityHint(it, endMs - startMs, source?.hasAudio ?: true) }
 }
 
+/** A planned smart crop: where the window goes over time, the output shape, and a summary of what was found. */
+data class SmartPreview(
+    val path: CropPath,
+    val bounds: CropRect,
+    val outputWidth: Int,
+    val outputHeight: Int,
+    /** Share of sampled frames with a face or person. */
+    val subjectShare: Float,
+    val faceShare: Float,
+    val cuts: Int,
+)
+
 @HiltViewModel
 class TrimViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val executor: JobExecutor,
+    private val analyzer: SmartReframeAnalyzer,
+    private val entitlements: Entitlements,
 ) : ToolViewModel() {
 
     private val _state = MutableStateFlow(TrimUiState())
     val state: StateFlow<TrimUiState> = _state
     private var input: MediaRef? = null
+    private var analysis: CoroutineJob? = null
 
-    /** Opening the clip again while its export is still running keeps showing the progress. */
-    override fun keepCurrentOnReopen() = _state.value.phase == TrimUiState.Phase.EXPORTING
+    /** Opening the clip again while its analysis or export is still running keeps showing the progress. */
+    override fun keepCurrentOnReopen() =
+        _state.value.phase == TrimUiState.Phase.EXPORTING || _state.value.phase == TrimUiState.Phase.ANALYSING
 
     /** A fresh edit of the clip (new share or pick); rotation keeps the current one, see [ToolViewModel]. */
     override fun onOpen(args: ToolArgs) {
         val ref = args.input
         input = ref
+        analysis?.cancel()
         _state.value = TrimUiState()
         viewModelScope.launch {
             _state.value = runCatching { MediaProbe.probe(context, ref.uri) }.fold(
-                onSuccess = { TrimUiState(TrimUiState.Phase.READY, it, 0, it.durationMs) },
+                onSuccess = { TrimUiState(TrimUiState.Phase.READY, it, 0, it.durationMs, isPro = entitlements.isPro) },
                 onFailure = { TrimUiState(TrimUiState.Phase.ERROR, error = "Can't read video: ${it.message}") },
             )
         }
@@ -83,17 +114,64 @@ class TrimViewModel @Inject constructor(
 
     fun setPreset(preset: ExportPreset?) = _state.update { it.copy(preset = preset) }
 
-    fun setReframeMode(mode: ReframeMode) = _state.update { it.copy(reframeMode = mode) }
+    fun setReframeMode(mode: ReframeMode) {
+        if (mode == ReframeMode.SMART && !entitlements.isPro) return
+        _state.update { it.copy(reframeMode = mode) }
+    }
+
+    // Trim + preset (incl. reframe mode) go into ONE job; the planner fuses them into a single encode.
+    private fun steps(s: TrimUiState) = listOf(Step.Trim(s.startMs, s.endMs)) + s.preset?.steps(s.reframeMode).orEmpty()
+
+    /** Smart crop: find the subject in the selected range (cached per range), plan the camera path, show the preview. */
+    fun analyse() {
+        val ref = input ?: return
+        val s = _state.value
+        val source = s.source ?: return
+        if (s.endMs <= s.startMs || !s.smartActive) return
+        _state.update { it.copy(phase = TrimUiState.Phase.ANALYSING, analysisProgress = 0f, error = null) }
+        analysis = viewModelScope.launch {
+            runCatching {
+                val track = analyzer.analyze(ref.uri, s.startMs, s.endMs) { p -> _state.update { it.copy(analysisProgress = p) } }
+                val pass = Planner.plan(Job(ref, steps(s))).first { p -> p.steps.any { it is Step.Reframe } }
+                val spec = RenderSpecResolver.resolve(pass, source)
+                val path = checkNotNull(SmartReframe.path(track, spec)) { "Nothing to reframe" }
+                val n = track.samples.size.coerceAtLeast(1)
+                SmartPreview(
+                    path = path,
+                    bounds = spec.smartBounds!!,
+                    outputWidth = spec.outputWidth,
+                    outputHeight = spec.outputHeight,
+                    subjectShare = track.samples.count { it.detections.isNotEmpty() } / n.toFloat(),
+                    faceShare = track.samples.count { f -> f.detections.any { it.kind == com.swissknife.core.pipeline.SubjectKind.FACE } } / n.toFloat(),
+                    cuts = track.cutsUs.size,
+                )
+            }.onSuccess { preview ->
+                _state.update { it.copy(phase = TrimUiState.Phase.PREVIEW, smartPreview = preview, analysisProgress = 1f) }
+            }.onFailure { e ->
+                if (e is kotlinx.coroutines.CancellationException) return@onFailure
+                _state.update { it.copy(phase = TrimUiState.Phase.ERROR, error = "Couldn't analyse the video: ${e.message ?: e}") }
+            }
+        }
+    }
+
+    fun cancelAnalysis() {
+        analysis?.cancel()
+        _state.update { it.copy(phase = TrimUiState.Phase.READY, analysisProgress = 0f) }
+    }
+
+    /** From the preview back to the settings (range, preset, mode). */
+    fun backToEditing() = _state.update { it.copy(phase = TrimUiState.Phase.READY, smartPreview = null) }
 
     fun export() {
         val ref = input ?: return
         val s = _state.value
         if (s.endMs <= s.startMs) return
+        // Smart crop always goes through the preview first.
+        if (s.smartActive && s.phase != TrimUiState.Phase.PREVIEW) return analyse()
         _state.update { it.copy(phase = TrimUiState.Phase.EXPORTING, progress = 0f, error = null) }
         viewModelScope.launch {
             runCatching {
-                // Trim + preset (incl. reframe mode) go into ONE job; the planner fuses them into a single encode.
-                val steps = listOf(Step.Trim(s.startMs, s.endMs)) + s.preset?.steps(s.reframeMode).orEmpty()
+                val steps = steps(s)
                 val name = (s.preset?.name?.lowercase() ?: "trim") + "_${System.currentTimeMillis()}"
                 executor.run(Job(ref, steps), name) { p ->
                     _state.update { it.copy(progress = p) }
@@ -109,7 +187,7 @@ class TrimViewModel @Inject constructor(
 
     /** Back to editing the same clip, keeping range, preset and reframe mode, for another version. */
     fun editAgain() = _state.update {
-        it.copy(phase = TrimUiState.Phase.READY, progress = 0f, output = null, outputBytes = null, error = null)
+        it.copy(phase = TrimUiState.Phase.READY, progress = 0f, output = null, outputBytes = null, error = null, smartPreview = null)
     }
 
     /** What this result would save as a recipe: the range (unless it is the whole clip) and the preset. */

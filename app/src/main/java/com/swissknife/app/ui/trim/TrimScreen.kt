@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.SegmentedButton
@@ -60,7 +61,7 @@ fun TrimScreen(args: ToolArgs, onBack: () -> Unit, onDone: () -> Unit, onManageR
         },
     ) { padding ->
         Column(
-            Modifier.padding(padding).padding(24.dp).fillMaxSize(),
+            Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             when (state.phase) {
@@ -69,7 +70,33 @@ fun TrimScreen(args: ToolArgs, onBack: () -> Unit, onDone: () -> Unit, onManageR
                     Text(state.error ?: "Something went wrong", color = MaterialTheme.colorScheme.error)
                     if (state.durationMs > 0) OutlinedButton(onClick = vm::retry) { Text("Back to editing") }
                 }
-                Phase.READY, Phase.EXPORTING -> {
+                Phase.PREVIEW -> state.smartPreview?.let { p ->
+                    Text("Smart crop preview", style = MaterialTheme.typography.titleSmall)
+                    SmartCropPreview(args.input.uri, state.startMs, state.endMs, p)
+                    Text(
+                        buildString {
+                            append(
+                                when {
+                                    p.subjectShare == 0f -> "No face or person found, so the crop stays centred."
+                                    p.faceShare >= p.subjectShare * 0.5f -> "Following faces (found in %.0f%% of the clip).".format(p.faceShare * 100)
+                                    else -> "Following people (found in %.0f%% of the clip).".format(p.subjectShare * 100)
+                                }
+                            )
+                            append(
+                                when (p.cuts) {
+                                    0 -> " No shot cuts."
+                                    1 -> " 1 shot cut."
+                                    else -> " ${p.cuts} shot cuts."
+                                }
+                            )
+                            append(" Tap the video to pause.")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Button(onClick = vm::export, modifier = Modifier.fillMaxWidth()) { Text("Export") }
+                    OutlinedButton(onClick = vm::backToEditing, modifier = Modifier.fillMaxWidth()) { Text("Back to settings") }
+                }
+                Phase.READY, Phase.EXPORTING, Phase.ANALYSING -> {
                     val total = state.durationMs.toFloat().coerceAtLeast(1f)
                     RangeSlider(
                         value = state.startMs.toFloat()..state.endMs.toFloat(),
@@ -102,9 +129,16 @@ fun TrimScreen(args: ToolArgs, onBack: () -> Unit, onDone: () -> Unit, onManageR
                                     selected = state.reframeMode == mode,
                                     onClick = { vm.setReframeMode(mode) },
                                     shape = SegmentedButtonDefaults.itemShape(i, modes.size),
-                                    enabled = state.phase == Phase.READY,
-                                ) { Text(mode.label) }
+                                    enabled = state.phase == Phase.READY && (mode != ReframeMode.SMART || state.isPro),
+                                ) { Text(if (mode == ReframeMode.SMART && !state.isPro) "Smart (Pro)" else mode.label, maxLines = 1) }
                             }
+                        }
+                        if (state.reframeMode == ReframeMode.SMART) {
+                            Text(
+                                "Follows faces (or people when there's no face) and jumps with the video's own cuts. " +
+                                    "The clip is analysed on your phone first, then you can preview it.",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
                     }
                     state.qualityHint?.let { hint ->
@@ -120,10 +154,15 @@ fun TrimScreen(args: ToolArgs, onBack: () -> Unit, onDone: () -> Unit, onManageR
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
-                    if (state.phase == Phase.EXPORTING) {
-                        LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth())
-                    } else {
-                        Button(onClick = vm::export, modifier = Modifier.fillMaxWidth()) {
+                    when {
+                        state.phase == Phase.EXPORTING -> LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth())
+                        state.phase == Phase.ANALYSING -> {
+                            Text("Finding faces and shot cuts… %.0f%%".format(state.analysisProgress * 100), style = MaterialTheme.typography.bodySmall)
+                            LinearProgressIndicator(progress = { state.analysisProgress }, modifier = Modifier.fillMaxWidth())
+                            OutlinedButton(onClick = vm::cancelAnalysis) { Text("Cancel") }
+                        }
+                        state.smartActive -> Button(onClick = vm::analyse, modifier = Modifier.fillMaxWidth()) { Text("Analyse & preview") }
+                        else -> Button(onClick = vm::export, modifier = Modifier.fillMaxWidth()) {
                             Text(if (state.preset == null) "Trim & save" else "Trim & export")
                         }
                     }
@@ -170,4 +209,5 @@ private val ReframeMode.label: String
         ReframeMode.CROP -> "Crop"
         ReframeMode.FIT -> "Fit"
         ReframeMode.FIT_BLUR -> "Fit + blur"
+        ReframeMode.SMART -> "Smart"
     }

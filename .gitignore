@@ -17,5 +17,7 @@ keystore.properties
 tools/.venv/
 tools/work/
 *.tflite
+# Small Apache-2.0 detector models bundled in the APK for smart crop (see engine/vision/src/main/assets/detect/NOTICE.txt)
+!engine/vision/src/main/assets/detect/*.tflite
 *.pth
 *.onnx

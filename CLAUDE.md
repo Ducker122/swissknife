@@ -53,6 +53,10 @@ All-in-one Android app that replaces the scattered "online tools" websites: down
 - **Model licence = code licence + weights + training data.** Checked 2026-12-20:
   - IS-Net (xuebinqin/DIS): code Apache-2.0, but no licence is stated for the weights (`isnet.pth`, `isnet-general-use.pth`). They were trained on DIS5K, whose Terms of Use (DIS5K-Dataset-Terms-of-Use.pdf in that repo) say non-commercial research/education use only. Commercial use is "prohibited even after copying, editing, processing or any operations" of the dataset without the authors' permission, and distributing it "as it is, or copy, edit, or process[ed]" is prohibited. Treat IS-Net weights (and anything else trained on DIS5K, e.g. BiRefNet) as NOT cleared for a paid app or for redistribution. **Decision (2026-12-20): IS-Net stays out of the code, the conversion script and all releases. It may only be added with the DIS authors' written permission for commercial use and redistribution.**
   - U²-Net / U²-Netp (xuebinqin/U-2-Net): code Apache-2.0; no licence is stated for the weights. The README implies training on DUTS-TR. The DUTS site has no usage terms, only "All rights reserved by the original authors" for the annotations (images come from ImageNet DET). Lower risk than DIS5K, but not explicitly cleared either.
+  - Smart-crop detectors (checked 2026-12-21), bundled in the APK under `engine/vision/src/main/assets/detect/` with NOTICE.txt:
+    - MediaPipe BlazeFace short range: Apache-2.0 per its model card; trained on consented images from a mobile AR app. Model card rules out surveillance and identity recognition, so use it only to locate faces for framing.
+    - MediaPipe EfficientDet-Lite0 int8: Apache-2.0; trained on COCO (annotations CC BY 4.0, images under Flickr terms). COCO's terms page couldn't be fetched to confirm this, so treat it as lower risk but not explicitly verified.
+    - Both run on the LiteRT interpreter (not the MediaPipe runtime or Play Services), so they work the same in both flavors.
 - Play account: register early — new personal accounts must complete a closed test with testers (about two weeks) before production release.
 
 ## Size budget

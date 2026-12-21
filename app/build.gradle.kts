@@ -64,6 +64,8 @@ kotlin { jvmToolchain(17) }
 dependencies {
     implementation(project(":core:pipeline"))
     implementation(project(":engine:media"))
+    // Smart-crop preview player (Apache-2.0, same Media3 release as the Transformer).
+    implementation(libs.media3.exoplayer)
     implementation(project(":engine:vision"))
     implementation(project(":engine:speech"))
     "fullImplementation"(project(":feature:download"))

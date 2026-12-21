@@ -60,6 +60,7 @@ val ReframeMode.label
         ReframeMode.CROP -> "Crop"
         ReframeMode.FIT -> "Fit"
         ReframeMode.FIT_BLUR -> "Fit + blur"
+        ReframeMode.SMART -> "Smart crop"
     }
 
 val CutoutBackground.label

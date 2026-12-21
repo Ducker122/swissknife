@@ -30,6 +30,21 @@ class ReframeModeTest {
         assertTrue(spec.crop.widthFraction < 0.32)
     }
 
+    @Test fun `SMART has CROP's geometry plus bounds the window can move in`() {
+        val crop = resolve(landscape1080, *vertical(ReframeMode.CROP))
+        val smart = resolve(landscape1080, *vertical(ReframeMode.SMART))
+        assertEquals(crop.outputWidth to crop.outputHeight, smart.outputWidth to smart.outputHeight)
+        assertEquals(crop.crop, smart.crop)
+        assertNull(smart.padding)
+        assertEquals(CropRect.FULL, smart.smartBounds)
+        assertNull(crop.smartBounds)
+        // Same aspect already: nothing to follow.
+        assertNull(resolve(portrait1080, *vertical(ReframeMode.SMART)).smartBounds)
+        // A crop before it limits where the window can go.
+        val inner = resolve(landscape1080, Step.Crop(0.1f, 0f, 0.9f, 1f), *vertical(ReframeMode.SMART))
+        assertEquals(0.1, inner.smartBounds!!.left, 1e-6)
+    }
+
     @Test fun `FIT keeps the whole landscape picture with bars top and bottom`() {
         val spec = resolve(landscape1080, *vertical(ReframeMode.FIT))
         assertTrue(spec.crop.isFull, "nothing is cut off")

@@ -134,7 +134,9 @@ fun SettingsScreen(onBack: () -> Unit, vm: SettingsViewModel = hiltViewModel()) 
                 "SwissKnife is free software under the GNU GPL v3.\n" +
                     "U²-Net and U²-Netp: Xuebin Qin et al., code under the Apache License 2.0 " +
                     "(github.com/xuebinqin/U-2-Net).\n" +
-                    "LiteRT: Google, Apache License 2.0.",
+                    "Smart crop: MediaPipe BlazeFace (short range) and EfficientDet-Lite0 models, " +
+                    "Google, Apache License 2.0.\n" +
+                    "LiteRT and Media3: Google, Apache License 2.0.",
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(16.dp),
             )

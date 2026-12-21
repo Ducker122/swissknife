@@ -46,6 +46,11 @@ data class RenderSpec(
     val transformsFrame: Boolean,
     /** Non-null when the picture is fitted inside the output with bars or a blurred backdrop. */
     val padding: Padding?,
+    /**
+     * Smart crop: the [crop] window's size stays, but its position follows a path over time within
+     * these bounds (the frame as it was before the reframe step). Null = a fixed crop.
+     */
+    val smartBounds: CropRect? = null,
     val videoBitrate: Int?,
     val maxFrameRate: Int?,
     /**
@@ -67,7 +72,7 @@ data class RenderSpec(
  * the rest is black ([ReframeMode.FIT]) or a blurred zoomed copy ([ReframeMode.FIT_BLUR]).
  */
 data class Padding(val mode: ReframeMode, val contentWidth: Int, val contentHeight: Int) {
-    init { require(mode != ReframeMode.CROP) }
+    init { require(!mode.crops) }
 }
 
 /** What a size cap will do to quality, so the UI can warn before exporting. */
@@ -123,6 +128,7 @@ object RenderSpecResolver {
         var audioMime: String? = null
         var removeVideo = false
         var fitTo: Step.Reframe? = null
+        var smartBounds: CropRect? = null
 
         fun curW() = src.width * crop.widthFraction
         fun curH() = src.height * crop.heightFraction
@@ -138,6 +144,11 @@ object RenderSpecResolver {
                     require(fitTo == null) { FIT_LAST }
                     when (step.mode) {
                         ReframeMode.CROP -> crop = reframe(crop, curW(), curH(), step.aspect)
+                        ReframeMode.SMART -> {
+                            val bounds = crop
+                            crop = reframe(crop, curW(), curH(), step.aspect)
+                            smartBounds = bounds.takeIf { crop != bounds } // same aspect: nothing to move
+                        }
                         ReframeMode.FIT, ReframeMode.FIT_BLUR -> fitTo = step
                     }
                 }
@@ -192,6 +203,7 @@ object RenderSpecResolver {
             outputHeight = outH,
             transformsFrame = !crop.isFull || padding != null || outW != src.width || outH != src.height,
             padding = padding,
+            smartBounds = smartBounds,
             videoBitrate = bitrate,
             maxFrameRate = frameRate,
             reencodeAudio = reencodeAudio,
