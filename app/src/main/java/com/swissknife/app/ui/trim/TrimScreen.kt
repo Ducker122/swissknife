@@ -201,6 +201,11 @@ fun TrimScreen(args: ToolArgs, onBack: () -> Unit, onDone: () -> Unit, onManageR
                                     onClick = { vm.setReframeMode(mode) },
                                     shape = SegmentedButtonDefaults.itemShape(i, modes.size),
                                     enabled = state.phase == Phase.READY && state.reframeNeeded && (mode != ReframeMode.SMART || state.isPro),
+                                    // The default draws disabled, unselected segments in full colour, so they look tappable.
+                                    colors = SegmentedButtonDefaults.colors(
+                                        disabledInactiveContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                                        disabledInactiveBorderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+                                    ),
                                 ) { Text(if (mode == ReframeMode.SMART && !state.isPro) "Smart (Pro)" else mode.label, maxLines = 1) }
                             }
                         }
