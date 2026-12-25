@@ -23,12 +23,17 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
+import com.swissknife.core.pipeline.CropPath
+import com.swissknife.core.pipeline.CropRect
+import com.swissknife.core.pipeline.Keyframe
+import com.swissknife.core.pipeline.Keyframes
 import com.swissknife.core.pipeline.Pass
 import com.swissknife.core.pipeline.ReframeMode
 import com.swissknife.core.pipeline.RenderSpec
 import com.swissknife.core.pipeline.RenderSpecResolver
 import com.swissknife.core.pipeline.SmartReframe
 import com.swissknife.core.pipeline.SourceInfo
+import com.swissknife.core.pipeline.Step
 import com.swissknife.core.pipeline.SubjectTrack
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -52,15 +57,30 @@ class Media3Engine(private val context: Context) {
 
     /**
      * [subjects] is the smart-crop analysis of this pass's input (see [com.swissknife.core.pipeline.ReframeMode.SMART]);
-     * without it a smart crop falls back to a centred crop.
+     * without it a smart crop falls back to a centred crop. [keyframes] are manual positions of the
+     * moving window (Smart crop / Smart zoom / Gaming layout) that override the tracker.
      */
-    suspend fun execute(pass: Pass, inputUri: String, output: File, subjects: SubjectTrack? = null, onProgress: (Float) -> Unit = {}): File {
+    suspend fun execute(
+        pass: Pass,
+        inputUri: String,
+        output: File,
+        subjects: SubjectTrack? = null,
+        keyframes: List<Keyframe> = emptyList(),
+        onProgress: (Float) -> Unit = {},
+    ): File {
         val source = MediaProbe.probe(context, inputUri)
         var spec = RenderSpecResolver.resolve(pass, source)
-        val smart = subjects?.let { SmartReframe.path(it, spec) }
-        if (spec.smartBounds != null && smart == null) Log.w(TAG, "smart crop without analysis: using a centred crop")
-        val effectFor = { smart?.let { SmartCropTransformation(it, spec.smartBounds!!, spec.clip?.startMs?.times(1000) ?: 0) } }
-        export(spec, inputUri, output, effectFor(), onProgress)
+        val clipStartUs = spec.clip?.startMs?.times(1000) ?: 0
+        val clipEndUs = (spec.clip?.endMs ?: source.durationMs) * 1000
+        val base = subjects?.let { SmartReframe.path(it, spec) }
+            ?: keyframes.takeIf { it.isNotEmpty() }?.let { Keyframes.staticPath(spec, clipStartUs) }
+        val path = base?.let { Keyframes.apply(it, keyframes, clipStartUs, clipEndUs) }
+        if (keyframes.isNotEmpty()) Log.i(TAG, "manual keyframes: ${keyframes.size} (${if (subjects != null) "over the tracker" else "over a fixed window"}), path keys ${path?.keys?.size}")
+        if (spec.smartBounds != null && path == null && pass.steps.any { it is Step.Reframe && it.mode.tracks }) {
+            Log.w(TAG, "smart crop without analysis: using a centred crop")
+        }
+        val moving = path?.let { MovingWindow(it, spec.smartBounds!!, clipStartUs) }
+        export(spec, inputUri, output, moving, onProgress)
         var stats = measure(output, spec)
 
         // Hardware encoders treat bitrate as a target, not a ceiling (especially at low bitrates).
@@ -73,7 +93,7 @@ class Media3Engine(private val context: Context) {
             if (next == null || retries >= MAX_SIZE_RETRIES) throw sizeCapFailure(target, spec, stats)
             retries++
             spec = spec.copy(videoBitrate = next)
-            export(spec, inputUri, output, effectFor(), onProgress)
+            export(spec, inputUri, output, moving, onProgress)
             stats = measure(output, spec)
         }
         return output
@@ -125,7 +145,10 @@ class Media3Engine(private val context: Context) {
         TrackStats(video, audio, file.length())
     }
 
-    private suspend fun export(spec: RenderSpec, inputUri: String, output: File, smartCrop: SmartCropTransformation?, onProgress: (Float) -> Unit) =
+    /** A crop window moving along [path] inside [bounds] (the smart crop, or the gameplay slot of a Gaming layout). */
+    private class MovingWindow(val path: CropPath, val bounds: CropRect, val clipStartUs: Long)
+
+    private suspend fun export(spec: RenderSpec, inputUri: String, output: File, moving: MovingWindow?, onProgress: (Float) -> Unit) =
         withContext(Dispatchers.Main) { // Transformer must be driven from a Looper thread
             output.delete()
 
@@ -149,11 +172,15 @@ class Media3Engine(private val context: Context) {
             val stack = spec.stack
             if (stack != null) {
                 // Gaming layout: all regions drawn into the output in one effect.
-                videoEffects += RegionStackEffect(spec.outputWidth, spec.outputHeight, stack)
+                videoEffects += RegionStackEffect(
+                    spec.outputWidth, spec.outputHeight, stack,
+                    moving?.let { RegionStackEffect.Moving(it.path, it.bounds, it.clipStartUs) },
+                )
             } else if (spec.transformsFrame) {
                 val c = spec.crop
-                if (smartCrop != null) {
-                    videoEffects += smartCrop // moving window, same size as the static crop
+                if (moving != null) {
+                    // Moving window, same size as the static crop (a fresh effect per export: it keeps timing state).
+                    videoEffects += SmartCropTransformation(moving.path, moving.bounds, moving.clipStartUs)
                 } else if (!c.isFull) {
                     // Media3 Crop takes NDC: x,y in [-1, 1], y pointing up.
                     videoEffects += Crop(

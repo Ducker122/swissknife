@@ -109,15 +109,39 @@ fun TrimScreen(args: ToolArgs, onBack: () -> Unit, onDone: () -> Unit, onManageR
                     }
                     OutlinedButton(onClick = { vm.useInstead(ReframeMode.CROP) }, modifier = Modifier.fillMaxWidth()) { Text("Use centre crop") }
                     OutlinedButton(onClick = { vm.useInstead(ReframeMode.FIT_BLUR) }, modifier = Modifier.fillMaxWidth()) { Text("Use Fit + blur") }
+                    OutlinedButton(onClick = vm::keyframesInstead, modifier = Modifier.fillMaxWidth()) { Text("Set keyframes by hand") }
                     TextButton(onClick = vm::previewAnyway, modifier = Modifier.fillMaxWidth()) { Text("Preview Smart crop anyway") }
                     TextButton(onClick = vm::backToEditing, modifier = Modifier.fillMaxWidth()) { Text("Back to settings") }
                 } ?: state.smartPreview?.let { p ->
-                    Text(if (p.zoom != null) "Smart zoom preview" else "Smart crop preview", style = MaterialTheme.typography.titleSmall)
-                    SmartCropPreview(args.input.uri, state.startMs, state.endMs, p)
+                    Text(
+                        when {
+                            p.gaming -> "Gaming layout preview"
+                            p.zoom != null -> "Smart zoom preview"
+                            else -> "Smart crop preview"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    SmartCropPreview(
+                        uri = args.input.uri,
+                        startMs = state.startMs,
+                        endMs = state.endMs,
+                        preview = p,
+                        path = state.framedPath ?: p.path,
+                        sourceAspect = state.source?.let { it.width / it.height.toFloat() } ?: (16f / 9f),
+                        keyframes = state.keyframes.filter { it.timeUs in state.startMs * 1000..state.endMs * 1000 },
+                        framing = state.framing,
+                        onFraming = vm::setFraming,
+                        onKeyframe = vm::setKeyframe,
+                        onDeleteKeyframe = vm::deleteKeyframe,
+                        onClearKeyframes = vm::clearKeyframes,
+                    )
                     Text(
                         buildString {
                             append(
                                 when {
+                                    p.gaming && p.topBox != null -> "Result shows the gameplay slot; the top region stays where you put it (yellow)."
+                                    p.gaming -> "The crop stays put except where you set keyframes."
+                                    p.fixed -> "The tracker is off: the window stays centred except where you set keyframes."
                                     p.zoom != null && p.subjectShare == 0f -> "No face found, so it stays centred at ${zoomLabel(p.zoom)}."
                                     p.zoom != null -> "Following the face at ${zoomLabel(p.zoom)} (found in %.0f%% of the clip).".format(p.subjectShare * 100)
                                     p.subjectShare == 0f -> "No face or person found, so the crop stays centred."
@@ -126,13 +150,14 @@ fun TrimScreen(args: ToolArgs, onBack: () -> Unit, onDone: () -> Unit, onManageR
                                 }
                             )
                             append(
-                                when (p.cuts) {
-                                    0 -> " No shot cuts."
-                                    1 -> " 1 shot cut."
+                                when {
+                                    p.fixed -> ""
+                                    p.cuts == 0 -> " No shot cuts."
+                                    p.cuts == 1 -> " 1 shot cut."
                                     else -> " ${p.cuts} shot cuts."
                                 }
                             )
-                            append(" Tap the video to pause.")
+                            if (!p.fixed && state.keyframes.isNotEmpty()) append(" Your keyframes override the tracker around them.")
                         },
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -250,6 +275,12 @@ fun TrimScreen(args: ToolArgs, onBack: () -> Unit, onDone: () -> Unit, onManageR
                             OutlinedButton(onClick = vm::cancelAnalysis) { Text("Cancel") }
                         }
                         state.smartActive -> Button(onClick = vm::analyse, modifier = Modifier.fillMaxWidth()) { Text("Analyse & preview") }
+                        state.gamingMovable -> {
+                            Button(onClick = vm::previewGaming, modifier = Modifier.fillMaxWidth()) { Text("Preview & keyframes") }
+                            OutlinedButton(onClick = vm::export, modifier = Modifier.fillMaxWidth()) {
+                                Text(if (state.keyframes.isEmpty()) "Export without preview" else "Export (${state.keyframes.size} keyframes)")
+                            }
+                        }
                         else -> Button(onClick = vm::export, modifier = Modifier.fillMaxWidth()) {
                             Text(if (state.preset == null) "Trim & save" else "Trim & export")
                         }

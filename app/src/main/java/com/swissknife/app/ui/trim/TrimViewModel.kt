@@ -11,7 +11,11 @@ import com.swissknife.app.jobs.JobExecutor
 import com.swissknife.app.reframe.SmartReframeAnalyzer
 import com.swissknife.core.pipeline.CropPath
 import com.swissknife.core.pipeline.CropRect
+import com.swissknife.core.pipeline.GameplayFill
 import com.swissknife.core.pipeline.GamingLayout
+import com.swissknife.core.pipeline.Keyframe
+import com.swissknife.core.pipeline.Keyframes
+import com.swissknife.core.pipeline.RenderSpec
 import com.swissknife.core.pipeline.Planner
 import com.swissknife.core.pipeline.SmartReframe
 import com.swissknife.core.pipeline.SubjectConfidence
@@ -38,6 +42,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
+import kotlin.math.roundToInt
 
 data class TrimUiState(
     val phase: Phase = Phase.LOADING,
@@ -60,7 +65,19 @@ data class TrimUiState(
     /** Layout editor: the layout being edited, the paused frame it is edited on, and that frame's time. */
     val layoutDraft: GamingLayout? = null,
     val layoutFrame: Bitmap? = null,
-    val layoutFrameMs: Long = 0,
+    /** -1 = not picked yet: the editor opens on the middle of the range. */
+    val layoutFrameMs: Long = -1,
+    /**
+     * Manual keyframes for this clip (Smart crop / Smart zoom / Gaming layout); never saved in recipes.
+     * Cleared when the mode, zoom, preset or layout changes, since they only fit that window.
+     */
+    val keyframes: List<Keyframe> = emptyList(),
+    /** The preview path with [keyframes] applied (recomputed when they change, not every frame). */
+    val framedPath: CropPath? = null,
+    /** The preview shows the whole frame with the window to drag, rather than the result. */
+    val framing: Boolean = false,
+    /** Keyframes over a fixed window instead of the tracker (after low confidence, and for Gaming layout). */
+    val ignoreTracker: Boolean = false,
     val output: Uri? = null,
     val outputBytes: Long? = null,
     val error: String? = null,
@@ -79,6 +96,10 @@ data class TrimUiState(
     /** Shown under a disabled switch: the video already has the preset's shape. */
     val reframeNote: String?
         get() = preset?.aspect?.takeIf { showReframeChoice && !reframeNeeded }?.let { "Already ${it.width}:${it.height}, no reframe needed" }
+
+    /** Gaming layout with a window that keyframes can move (not Fit + blur): offer the keyframe preview. */
+    val gamingMovable: Boolean
+        get() = gamingAvailable && reframeMode == ReframeMode.GAMING && (gaming ?: GamingLayout()).let { it.stacks || it.fill == GameplayFill.CENTRE_CROP }
 
     /** Gaming layout can be offered: a 9:16 preset on a video of another shape. */
     val gamingAvailable: Boolean get() = reframeNeeded && preset?.aspect == com.swissknife.core.pipeline.AspectRatio.PORTRAIT_9_16
@@ -114,6 +135,11 @@ data class SmartPreview(
     val cuts: Int,
     /** Set for Smart zoom. */
     val zoom: Float? = null,
+    /** Gaming layout: the window is the gameplay slot; [topBox] is the fixed facecam / top region (source fractions). */
+    val gaming: Boolean = false,
+    val topBox: CropRect? = null,
+    /** No tracker: the window stays put except where keyframes move it. */
+    val fixed: Boolean = false,
     /** Smart crop found too little steady subject in the clip: offer alternatives instead of the path. */
     val lowConfidence: Boolean = false,
     /** Per-shot result, e.g. "Found a person in 1 of 6 shots (about 7 s)." */
@@ -153,19 +179,83 @@ class TrimViewModel @Inject constructor(
 
     fun setRange(startMs: Long, endMs: Long) = _state.update { it.copy(startMs = startMs, endMs = endMs) }
 
-    fun setPreset(preset: ExportPreset?) = _state.update { it.copy(preset = preset) }
+    fun setPreset(preset: ExportPreset?) = _state.update { it.copy(preset = preset, keyframes = emptyList()) }
 
     fun setReframeMode(mode: ReframeMode) {
         if (mode.tracks && !entitlements.isPro) return
-        _state.update { it.copy(reframeMode = mode) }
+        _state.update { it.copy(reframeMode = mode, keyframes = emptyList()) }
     }
 
     fun setSmartZoom(on: Boolean) {
         if (on && !entitlements.isPro) return
-        _state.update { it.copy(smartZoom = on) }
+        _state.update { it.copy(smartZoom = on, keyframes = emptyList()) }
     }
 
-    fun setZoom(zoom: Float) = _state.update { it.copy(zoom = zoom.coerceIn(Step.Reframe.MIN_ZOOM, Step.Reframe.MAX_ZOOM)) }
+    fun setZoom(zoom: Float) = _state.update {
+        it.copy(zoom = zoom.coerceIn(Step.Reframe.MIN_ZOOM, Step.Reframe.MAX_ZOOM), keyframes = emptyList())
+    }
+
+    // --- Manual keyframes -------------------------------------------------------------------
+
+    private fun TrimUiState.withKeyframes(list: List<Keyframe>) = copy(
+        keyframes = list,
+        framedPath = smartPreview?.let { Keyframes.apply(it.path, list, startMs * 1000, endMs * 1000) },
+    )
+
+    /** Sets (or moves) the keyframe at [timeMs]: the window's centre in fractions of the area it moves in. */
+    fun setKeyframe(timeMs: Long, cx: Float, cy: Float) = _state.update { s ->
+        val p = s.smartPreview ?: return@update s
+        val k = Keyframes.clamp(Keyframe(timeMs * 1000, cx, cy), p.path.windowW, p.path.windowH)
+        s.withKeyframes(Keyframes.put(s.keyframes, k))
+    }
+
+    fun deleteKeyframe(k: Keyframe) = _state.update { it.withKeyframes(it.keyframes - k) }
+
+    fun clearKeyframes() = _state.update { it.withKeyframes(emptyList()) }
+
+    fun setFraming(on: Boolean) = _state.update { it.copy(framing = on) }
+
+    private fun specFor(s: TrimUiState): RenderSpec? {
+        val ref = input ?: return null
+        val source = s.source ?: return null
+        val pass = Planner.plan(Job(ref, steps(s))).firstOrNull { p -> p.steps.any { it is Step.Reframe } } ?: return null
+        return RenderSpecResolver.resolve(pass, source)
+    }
+
+    /** Low confidence: set the framing by hand over a still, centred window instead of the tracker. */
+    fun keyframesInstead() {
+        val s = _state.value
+        val p = s.smartPreview ?: return
+        val fixed = specFor(s)?.let { Keyframes.staticPath(it, s.startMs * 1000) } ?: return
+        _state.update {
+            it.copy(smartPreview = p.copy(path = fixed, lowConfidence = false, fixed = true), ignoreTracker = true, framing = true)
+                .withKeyframes(it.keyframes)
+        }
+    }
+
+    /** Gaming layout: preview the gameplay window and move it with keyframes (no analysis needed). */
+    fun previewGaming() {
+        val s = _state.value
+        if (!s.gamingMovable || s.phase != TrimUiState.Phase.READY) return
+        val spec = specFor(s) ?: return
+        val path = Keyframes.staticPath(spec, s.startMs * 1000) ?: return
+        val slot = spec.stack?.last()?.target
+        val preview = SmartPreview(
+            path = path,
+            bounds = spec.smartBounds!!,
+            outputWidth = slot?.let { (it.widthFraction * spec.outputWidth).roundToInt() } ?: spec.outputWidth,
+            outputHeight = slot?.let { (it.heightFraction * spec.outputHeight).roundToInt() } ?: spec.outputHeight,
+            subjectShare = 0f,
+            faceShare = 0f,
+            cuts = 0,
+            gaming = true,
+            topBox = spec.stack?.first()?.source,
+            fixed = true,
+        )
+        _state.update {
+            it.copy(phase = TrimUiState.Phase.PREVIEW, smartPreview = preview, ignoreTracker = true, framing = true).withKeyframes(it.keyframes)
+        }
+    }
 
     // Trim + preset (incl. reframe mode) go into ONE job; the planner fuses them into a single encode.
     private fun steps(s: TrimUiState) = listOf(Step.Trim(s.startMs, s.endMs)) + s.preset?.steps(s.effectiveMode, s.zoom, s.gaming).orEmpty()
@@ -196,12 +286,12 @@ class TrimViewModel @Inject constructor(
     }
 
     fun applyLayout() = _state.update {
-        it.copy(phase = TrimUiState.Phase.READY, gaming = it.layoutDraft, reframeMode = ReframeMode.GAMING, layoutDraft = null)
+        it.copy(phase = TrimUiState.Phase.READY, gaming = it.layoutDraft, reframeMode = ReframeMode.GAMING, layoutDraft = null, keyframes = emptyList())
     }
 
     fun cancelLayout() = _state.update { it.copy(phase = TrimUiState.Phase.READY, layoutDraft = null) }
 
-    fun removeLayout() = _state.update { it.copy(gaming = null, reframeMode = ReframeMode.CROP) }
+    fun removeLayout() = _state.update { it.copy(gaming = null, reframeMode = ReframeMode.CROP, keyframes = emptyList()) }
 
     /** A frame in display orientation (MediaMetadataRetriever applies the rotation), at most 1280 px. */
     private fun frameAt(uri: String, ms: Long): Bitmap? {
@@ -245,7 +335,10 @@ class TrimViewModel @Inject constructor(
                     coverageText = SubjectConfidence.describe(coverage),
                 )
             }.onSuccess { preview ->
-                _state.update { it.copy(phase = TrimUiState.Phase.PREVIEW, smartPreview = preview, analysisProgress = 1f) }
+                _state.update {
+                    it.copy(phase = TrimUiState.Phase.PREVIEW, smartPreview = preview, analysisProgress = 1f, ignoreTracker = false, framing = false)
+                        .withKeyframes(it.keyframes)
+                }
             }.onFailure { e ->
                 if (e is kotlinx.coroutines.CancellationException) return@onFailure
                 _state.update { it.copy(phase = TrimUiState.Phase.ERROR, error = "Couldn't analyse the video: ${e.message ?: e}") }
@@ -263,7 +356,7 @@ class TrimViewModel @Inject constructor(
 
     /** Low confidence: switch to another reframe mode and go back to the settings to export it. */
     fun useInstead(mode: ReframeMode) = _state.update {
-        it.copy(phase = TrimUiState.Phase.READY, smartPreview = null, reframeMode = mode)
+        it.copy(phase = TrimUiState.Phase.READY, smartPreview = null, reframeMode = mode, keyframes = emptyList())
     }
 
     /** From the preview back to the settings (range, preset, mode). */
@@ -280,8 +373,11 @@ class TrimViewModel @Inject constructor(
             runCatching {
                 val steps = steps(s)
                 val name = (s.preset?.name?.lowercase() ?: "trim") + "_${System.currentTimeMillis()}"
-                // Exported from the preview: the user has seen what Smart crop does and chose it.
-                executor.run(Job(ref, steps), name, followAnyway = s.phase == TrimUiState.Phase.PREVIEW) { p ->
+                // Exported from the preview: the user has seen what Smart crop does and chose it (unless they
+                // swapped the tracker for keyframes over a still window).
+                val follow = s.phase == TrimUiState.Phase.PREVIEW && !s.ignoreTracker
+                val keyframes = s.keyframes.filter { it.timeUs in s.startMs * 1000..s.endMs * 1000 }
+                executor.run(Job(ref, steps), name, followAnyway = follow, keyframes = keyframes) { p ->
                     _state.update { it.copy(progress = p) }
                 }
             }.onSuccess { uri ->

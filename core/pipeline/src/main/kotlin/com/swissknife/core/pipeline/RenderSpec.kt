@@ -60,6 +60,8 @@ data class RenderSpec(
     /**
      * Smart crop: the [crop] window's size stays, but its position follows a path over time within
      * these bounds (the frame as it was before the reframe step). Null = a fixed crop.
+     * Gaming layout sets it too (the area its gameplay window may be moved in by manual keyframes);
+     * the window stays put unless keyframes are given.
      */
     val smartBounds: CropRect? = null,
     /** Smart zoom follows the speaker's face only; people (bodies) are ignored. */
@@ -188,9 +190,14 @@ object RenderSpecResolver {
                             when {
                                 // Already the target shape: a layout has nothing to rearrange.
                                 sameAspect(curW() / curH(), step.aspect.ratio) -> Unit
-                                layout.stacks -> { stackLayout = layout; stackBounds = crop; stackAspect = step.aspect }
+                                // The gameplay window (or the crop window) can be moved by manual keyframes inside these bounds.
+                                layout.stacks -> { stackLayout = layout; stackBounds = crop; stackAspect = step.aspect; smartBounds = crop }
                                 layout.fill == GameplayFill.FIT_BLUR -> fitTo = step.copy(mode = ReframeMode.FIT_BLUR)
-                                else -> crop = reframe(crop, curW(), curH(), step.aspect)
+                                else -> {
+                                    val bounds = crop
+                                    crop = reframe(crop, curW(), curH(), step.aspect)
+                                    smartBounds = bounds
+                                }
                             }
                         }
                     }

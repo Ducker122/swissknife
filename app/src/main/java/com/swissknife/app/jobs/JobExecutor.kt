@@ -6,6 +6,7 @@ import com.swissknife.app.cutout.Entitlements
 import com.swissknife.app.reframe.SmartReframeAnalyzer
 import com.swissknife.core.pipeline.EngineKind
 import com.swissknife.core.pipeline.Job
+import com.swissknife.core.pipeline.Keyframe
 import com.swissknife.core.pipeline.Planner
 import com.swissknife.core.pipeline.ReframeMode
 import com.swissknife.core.pipeline.Step
@@ -36,8 +37,15 @@ class JobExecutor @Inject constructor(
     /**
      * @param followAnyway export Smart crop as planned even when it found little to follow (the user
      *  saw the preview and chose it); otherwise such clips get a steady centre crop.
+     * @param keyframes manual positions of the moving window for this clip (never part of a recipe).
      */
-    suspend fun run(job: Job, displayName: String, followAnyway: Boolean = false, onProgress: (Float) -> Unit = {}): Uri {
+    suspend fun run(
+        job: Job,
+        displayName: String,
+        followAnyway: Boolean = false,
+        keyframes: List<Keyframe> = emptyList(),
+        onProgress: (Float) -> Unit = {},
+    ): Uri {
         val passes = Planner.plan(if (entitlements.isPro) job else job.withoutSmartCrop())
         val workDir = File(context.cacheDir, "jobs/${job.id}").apply { mkdirs() }
         try {
@@ -65,7 +73,10 @@ class JobExecutor @Inject constructor(
                             ?.let { SubjectConfidence.coverage(it) }
                         val lowConfidence = !followAnyway && coverage?.isLow == true
                         if (lowConfidence) Log.i("SwissKnife/Reframe", "smart crop: ${SubjectConfidence.describe(coverage!!)} Steady share %.0f%%, exporting a centre crop".format(coverage.share * 100))
-                        media3.execute(pass, input, out, subjects.takeUnless { lowConfidence }) { p -> onProgress((i + share + p * (1 - share)) / passes.size) }
+                        val moves = pass.steps.any { it is Step.Reframe && (it.mode.tracks || it.mode == ReframeMode.GAMING) }
+                        media3.execute(pass, input, out, subjects.takeUnless { lowConfidence }, if (moves && entitlements.isPro) keyframes else emptyList()) { p ->
+                            onProgress((i + share + p * (1 - share)) / passes.size)
+                        }
                     }
                     else -> throw UnsupportedOperationException("${pass.engine} engine not implemented yet")
                 }

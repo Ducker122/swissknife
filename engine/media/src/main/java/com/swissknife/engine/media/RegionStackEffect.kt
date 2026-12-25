@@ -10,7 +10,10 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BaseGlShaderProgram
 import androidx.media3.effect.GlEffect
 import androidx.media3.effect.GlShaderProgram
+import com.swissknife.core.pipeline.CropPath
+import com.swissknife.core.pipeline.CropRect
 import com.swissknife.core.pipeline.Slot
+import com.swissknife.core.pipeline.SmartReframe
 import kotlin.math.roundToInt
 
 /**
@@ -26,7 +29,12 @@ class RegionStackEffect(
     private val outputWidth: Int,
     private val outputHeight: Int,
     private val slots: List<Slot>,
+    /** Manual keyframes: the last slot's source (the gameplay) moves along this path. */
+    private val moving: Moving? = null,
 ) : GlEffect {
+
+    /** The last slot's source window follows [path] inside [bounds]; timed from the first frame like [SmartCropTransformation]. */
+    class Moving(val path: CropPath, val bounds: CropRect, val clipStartUs: Long)
 
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram = Program(useHdr)
 
@@ -39,6 +47,8 @@ class RegionStackEffect(
             throw VideoFrameProcessingException(e)
         }
 
+        private var firstUs = Long.MIN_VALUE
+
         override fun configure(inputWidth: Int, inputHeight: Int): Size = Size(outputWidth, outputHeight)
 
         override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
@@ -47,14 +57,17 @@ class RegionStackEffect(
                 GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                 program.use()
                 program.setSamplerTexIdUniform("uTex", inputTexId, 0)
-                for (slot in slots) {
+                if (firstUs == Long.MIN_VALUE) firstUs = presentationTimeUs
+                for ((i, slot) in slots.withIndex()) {
                     val t = slot.target
                     val x = (t.left * outputWidth).roundToInt()
                     val y = ((1 - t.bottom) * outputHeight).roundToInt()
                     val w = (t.right * outputWidth).roundToInt() - x
                     val h = ((1 - t.top) * outputHeight).roundToInt() - y
                     GLES20.glViewport(x, y, w, h)
-                    val s = slot.source
+                    val s = if (moving != null && i == slots.lastIndex) {
+                        SmartReframe.window(moving.path, moving.bounds, moving.clipStartUs + (presentationTimeUs - firstUs))
+                    } else slot.source
                     // Texture space: x as is, y flipped (v = 0 at the bottom of the picture).
                     program.setFloatsUniform(
                         "uSource",
